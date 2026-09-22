@@ -1,5 +1,6 @@
 package com.pricetrace.receiptscanner.ingestion
 
+import com.pricetrace.receiptscanner.domain.ReceiptBenefitKind
 import com.pricetrace.receiptscanner.importer.CanonicalDraft
 import com.pricetrace.receiptscanner.importer.ExternalJsonImportOutcome
 import com.pricetrace.receiptscanner.importer.ExternalJsonImporter
@@ -308,7 +309,7 @@ class YeonsikOcrV2Test {
         assertEquals("https://nutrition.example.com/products/test-cereal", label.draft.sourceReference)
         assertEquals("external-nutrition-lookup.v1", label.draft.sourceVersion)
         assertEquals("external-nutrition-lookup.v1", label.draft.parserVersion)
-        assertEquals(null, envelope.consumption.singleOrNull())
+        assertTrue(envelope.consumption.isEmpty())
 
         val gate = IngestionEvidenceGate.evaluate(envelope, emptyList())
         assertTrue(gate.blockingIssues.toString(), gate.isAllowed)
@@ -395,6 +396,172 @@ class YeonsikOcrV2Test {
     }
 
     @Test
+    fun `v2 user provided consumption with explicit statement passes without food photo`() {
+        val imported = success(ExternalJsonImporter().import(
+            readExample("yeonsik-ocr.v2.packaged-product.example.json"),
+            "local-v2-user-provided-consumption",
+        ))
+        val base = (imported.draft as CanonicalDraft.Envelope).value
+        val envelope = withConsumption(
+            base,
+            userText = "상품 사진과 영양성분표를 확인하고 40g 먹음",
+            amountStatus = "user_provided",
+        )
+
+        val result = IngestionEvidenceGate.evaluate(
+            envelope = envelope,
+            evidence = listOf(
+                LocalEvidence("product-photo-1", SourceAttachmentType.PRODUCT_PHOTO, true),
+                LocalEvidence("nutrition-label-1", SourceAttachmentType.NUTRITION_LABEL, true),
+            ),
+        )
+
+        assertTrue(result.blockingIssues.toString(), result.isAllowed)
+        assertFalse(result.blockingIssues.any { it.contains("food_photo") })
+        assertEquals(
+            ConsumptionVerificationStatus.UNVERIFIED,
+            envelope.consumption.single().status,
+        )
+    }
+
+    @Test
+    fun `v2 artifact-scoped user-provided consumption needs no local image evidence`() {
+        val imported = success(ExternalJsonImporter().import(
+            readExample("yeonsik-ocr.v2.packaged-product.example.json"),
+            "local-v2-scoped-user-provided-consumption",
+        ))
+        val base = (imported.draft as CanonicalDraft.Envelope).value
+        val envelope = withConsumption(
+            base,
+            userText = "40g 먹음",
+            amountStatus = "user_provided",
+        )
+
+        val result = IngestionEvidenceGate.evaluate(
+            envelope = envelope,
+            evidence = emptyList(),
+            artifactKeys = setOf(IngestionArtifactKeys.consumption("meal-test")),
+        )
+
+        assertTrue(result.blockingIssues.toString(), result.isAllowed)
+        assertFalse(result.blockingIssues.any { it.contains("food_photo") })
+    }
+
+    @Test
+    fun `v2 external reference nutrition with explicit consumption passes without food photo`() {
+        val source = readExample("yeonsik-ocr.v2.packaged-product.text-lookup.example.json")
+            .replace(
+                "Test cereal의 공식 영양성분 공개 페이지를 확인해 주세요.",
+                "공식 영양성분 공개 페이지를 확인하고 한 봉지 먹음.",
+            )
+        val imported = success(ExternalJsonImporter().import(source, "local-v2-external-consumption"))
+        val base = (imported.draft as CanonicalDraft.Envelope).value
+        val envelope = withConsumption(
+            base,
+            userText = base.source.userText.orEmpty(),
+            amountStatus = "user_provided",
+        )
+
+        val result = IngestionEvidenceGate.evaluate(envelope, emptyList())
+        val label = envelope.nutrition.single() as IngestionNutrition.ProductLabel
+
+        assertTrue(result.blockingIssues.toString(), result.isAllowed)
+        assertEquals("external_reference", label.draft.sourceType)
+        assertEquals(
+            "https://nutrition.example.com/products/test-cereal",
+            label.draft.sourceReference,
+        )
+        assertFalse(result.blockingIssues.any { it.contains("food_photo") })
+    }
+
+    @Test
+    fun `v2 estimated consumption without food photo remains blocked`() {
+        val imported = success(ExternalJsonImporter().import(
+            readExample("yeonsik-ocr.v2.packaged-product.example.json"),
+            "local-v2-estimated-consumption",
+        ))
+        val base = (imported.draft as CanonicalDraft.Envelope).value
+        val envelope = withConsumption(
+            base,
+            userText = "상품 사진을 확인하고 40g 먹음",
+            amountStatus = "estimated",
+        )
+
+        val result = IngestionEvidenceGate.evaluate(
+            envelope = envelope,
+            evidence = listOf(
+                LocalEvidence("product-photo-1", SourceAttachmentType.PRODUCT_PHOTO, true),
+                LocalEvidence("nutrition-label-1", SourceAttachmentType.NUTRITION_LABEL, true),
+            ),
+        )
+
+        assertFalse(result.isAllowed)
+        assertTrue(
+            result.blockingIssues.any { it == "food_photo_image_required" || it == "source_image_required" },
+        )
+    }
+
+    @Test
+    fun `v2 consumption without a statement is blocked rather than inferred`() {
+        val imported = success(ExternalJsonImporter().import(
+            readExample("yeonsik-ocr.v2.packaged-product.example.json"),
+            "local-v2-consumption-without-statement",
+        ))
+        val base = (imported.draft as CanonicalDraft.Envelope).value
+        val envelope = withConsumption(
+            base,
+            userText = "상품 사진과 영양성분표",
+            amountStatus = "user_provided",
+        )
+
+        val result = IngestionEvidenceGate.evaluate(
+            envelope = envelope,
+            evidence = listOf(
+                LocalEvidence("product-photo-1", SourceAttachmentType.PRODUCT_PHOTO, true),
+                LocalEvidence("nutrition-label-1", SourceAttachmentType.NUTRITION_LABEL, true),
+            ),
+        )
+
+        assertFalse(result.isAllowed)
+        assertTrue("consumption_user_statement_required" in result.blockingIssues)
+    }
+
+    @Test
+    fun `v2 product-only input does not auto-create consumption`() {
+        val imported = success(ExternalJsonImporter().import(
+            projectProductOnlyJson(),
+            "local-v2-product-only-no-consumption",
+        ))
+        val envelope = (imported.draft as CanonicalDraft.Envelope).value
+
+        assertTrue(envelope.consumption.isEmpty())
+    }
+
+    @Test
+    fun `v2 restaurant estimated consumption still requires food photo evidence`() {
+        val envelope = YeonsikOcrV2Json.decode(
+            readExample("yeonsik-ocr.v2.restaurant.example.json"),
+            "local-v2-restaurant-consumption-evidence",
+        )
+        val withoutFoodPhoto = IngestionEvidenceGate.evaluate(
+            envelope = envelope,
+            evidence = listOf(LocalEvidence("receipt-1", SourceAttachmentType.RECEIPT, true)),
+        )
+        val withFoodPhoto = IngestionEvidenceGate.evaluate(
+            envelope = envelope,
+            evidence = listOf(
+                LocalEvidence("receipt-1", SourceAttachmentType.RECEIPT, true),
+                LocalEvidence("food-1", SourceAttachmentType.FOOD_PHOTO, true),
+                LocalEvidence("food-3", SourceAttachmentType.FOOD_PHOTO, true),
+            ),
+        )
+
+        assertFalse(withoutFoodPhoto.isAllowed)
+        assertTrue(withoutFoodPhoto.blockingIssues.any { it.contains("food_photo") })
+        assertTrue(withFoodPhoto.blockingIssues.toString(), withFoodPhoto.isAllowed)
+    }
+
+    @Test
     fun `v2 confirmation revalidates edited cross artifact invariants`() = runBlocking {
         val useCase = CanonicalIngestionUseCase(InMemoryIngestionSessionStore())
         val imported = useCase.importJson(
@@ -459,7 +626,7 @@ class YeonsikOcrV2Test {
         )
         assertEquals("2026-08-27T08:10:00+09:00", packagedEnvelope.consumption.single().consumedAt)
         assertEquals(40.0, packagedEnvelope.consumption.single().items.single().amount ?: -1.0, 0.0)
-        assertEquals("estimated", packagedEnvelope.consumption.single().items.single().amountStatus)
+        assertEquals("user_provided", packagedEnvelope.consumption.single().items.single().amountStatus)
         assertEquals(ConsumptionVerificationStatus.UNVERIFIED, packagedEnvelope.consumption.single().status)
         assertEquals(
             setOf(
@@ -486,6 +653,31 @@ class YeonsikOcrV2Test {
         assertEquals("2026-08-27T19:30:00+09:00", restaurantEnvelope.consumption.single().consumedAt)
         assertTrue(IngestionProjection.FITNESS_MEAL in restaurantEnvelope.targets)
         assertFalse(IngestionProjection.PRICETRACE_PRODUCT_CANDIDATE in restaurantEnvelope.targets)
+    }
+
+    @Test
+    fun `all receipt benefit kinds stay out of normal PriceTrace observations`() {
+        val source = YeonsikOcrV2Json.decode(
+            readExample("yeonsik-ocr.v2.restaurant.example.json"),
+            "local-v2-benefit-kind-routing",
+        )
+        val receipt = requireNotNull(source.receipt)
+
+        ReceiptBenefitKind.entries.forEach { benefitKind ->
+            val envelope = source.copy(
+                receipt = receipt.copy(
+                    lineItems = receipt.lineItems.map { line ->
+                        line.copy(foodService = requireNotNull(line.foodService).copy(benefitKind = benefitKind))
+                    },
+                ),
+            )
+
+            assertTrue(envelope.receipt!!.lineItems.none { it.isNormalPriceObservationCandidate() })
+            assertFalse(
+                IngestionProjection.PRICETRACE_PRICE_OBSERVATION in
+                    CanonicalProjectionPlanner.plan(envelope).eligible,
+            )
+        }
     }
 
     @Test
@@ -574,8 +766,8 @@ class YeonsikOcrV2Test {
     fun `v2 rejects identity fields that GPT must not provide`() {
         val invalid = readExample("yeonsik-ocr.v2.packaged-product.example.json")
             .replace(
-                "\"source_version\": \"chatgpt-vision-v2\",",
-                "\"source_version\": \"chatgpt-vision-v2\", \"catalog_product_id\": \"not-a-client-fact\",",
+                "\"source_attachment_ids\": [\"product-photo-1\"],",
+                "\"source_attachment_ids\": [\"product-photo-1\"], \"catalog_product_id\": \"not-a-client-fact\",",
             )
 
         assertThrows(IllegalArgumentException::class.java) {
@@ -622,8 +814,8 @@ class YeonsikOcrV2Test {
     fun `v2 review object is strict but its status cannot self authorize`() {
         val invalid = readExample("yeonsik-ocr.v2.packaged-product.example.json")
             .replace(
-                "\"review\": {\"status\": \"ready\", \"blocking_issues\": [], \"warnings\": []}",
-                "\"review\": {\"status\": \"ready\", \"blocking_issues\": [], \"warnings\": [], \"user_verified\": true}",
+                "\"review\": {\"status\": \"needs_review\", \"blocking_issues\": [], \"warnings\": []}",
+                "\"review\": {\"status\": \"needs_review\", \"blocking_issues\": [], \"warnings\": [], \"user_verified\": true}",
             )
 
         assertThrows(IllegalArgumentException::class.java) {
@@ -637,7 +829,7 @@ class YeonsikOcrV2Test {
             .replace("\"consumed_at\": \"2026-08-27T08:10:00+09:00\"", "\"consumed_at\": null")
             .replace("\"amount\": 40", "\"amount\": null")
             .replace("\"unit\": \"g\"", "\"unit\": null")
-            .replace("\"amount_status\": \"estimated\"", "\"amount_status\": \"unknown\"")
+            .replace("\"amount_status\": \"user_provided\"", "\"amount_status\": \"unknown\"")
 
         val envelope = YeonsikOcrV2Json.decode(draft, "local-missing-meal-time")
         val consumption = envelope.consumption.single()
@@ -679,6 +871,32 @@ class YeonsikOcrV2Test {
         assertFalse(JsonSupport.parse(encoded).containsKey("product_candidates"))
     }
 
+    private fun withConsumption(
+        envelope: YeonsikOcrEnvelope,
+        userText: String,
+        amountStatus: String,
+    ): YeonsikOcrEnvelope {
+        val nutritionClientKey = envelope.nutrition.single().clientKey
+        return envelope.copy(
+            source = envelope.source.copy(userText = userText),
+            consumption = listOf(
+                IngestionConsumption(
+                    clientKey = "meal-test",
+                    consumedAt = null,
+                    items = listOf(
+                        IngestionConsumptionItem(
+                            nutritionClientKey = nutritionClientKey,
+                            amount = 40.0,
+                            unit = "g",
+                            confidence = 1.0,
+                            amountStatus = amountStatus,
+                        ),
+                    ),
+                ),
+            ),
+        )
+    }
+
     private fun success(outcome: ExternalJsonImportOutcome): com.pricetrace.receiptscanner.importer.ExternalJsonImportResult =
         (outcome as? ExternalJsonImportOutcome.Success)?.result
             ?: error("expected successful import: $outcome")
@@ -714,36 +932,19 @@ class YeonsikOcrV2Test {
     }
 
     private fun projectPackagedExample(): String {
-        val legacyRoot = JsonSupport.parse(readExample("yeonsik-ocr.v2.packaged-product.example.json"))
-        val oldCandidate = legacyRoot["product_candidates"]!!.jsonArray.single().jsonObject
-        val sourceAttachmentIds = oldCandidate["evidence"]!!.jsonArray
-            .flatMap { it.jsonObject["source_attachment_ids"]!!.jsonArray }
-            .map { it.jsonPrimitive.content }
-            .distinct()
-        val candidate = buildJsonObject {
-            put("client_key", oldCandidate["client_key"]!!)
-            put("product_name", oldCandidate["product_name"]!!)
-            put("brand_name", oldCandidate["brand"] ?: JsonNull)
-            put("manufacturer_name", oldCandidate["manufacturer"] ?: JsonNull)
-            put("variant_name", oldCandidate["variant"] ?: JsonNull)
-            put("specification_text", oldCandidate["specification"] ?: JsonNull)
-            put("content_amount", oldCandidate["content_amount"] ?: JsonNull)
-            put("content_unit", oldCandidate["content_unit"] ?: JsonNull)
-            put("package_count", oldCandidate["package_count"] ?: JsonNull)
-            put("barcodes", JsonArray(oldCandidate["barcodes"]!!.jsonArray.map { value ->
-                buildJsonObject {
-                    put("scheme", value.jsonObject["type"]!!)
-                    put("value", value.jsonObject["value"]!!)
-                }
-            }))
-            put("source_attachment_ids", JsonArray(sourceAttachmentIds.map(::JsonPrimitive)))
-            put("confidence", JsonPrimitive(0.93))
-        }
-        val canonicalRoot = JsonObject(legacyRoot.toMutableMap().apply {
-            put("product_candidates", JsonArray(listOf(candidate)))
+        val root = JsonSupport.parse(readExample("yeonsik-ocr.v2.packaged-product.example.json"))
+        val aliasedTargets = JsonArray(root["projection_targets"]!!.jsonArray.map { target ->
+            if (target.jsonPrimitive.content == "pricetrace_product_nutrition_link") {
+                JsonPrimitive("fitness_product_nutrition_link")
+            } else {
+                target
+            }
+        })
+        val canonicalRoot = JsonObject(root.toMutableMap().apply {
+            put("projection_targets", aliasedTargets)
             put(
                 "nutrition",
-                JsonArray(legacyRoot["nutrition"]!!.jsonArray.map(::canonicalNutritionOuter)),
+                JsonArray(root["nutrition"]!!.jsonArray.map(::canonicalNutritionOuter)),
             )
         })
         return Json.encodeToString(JsonElement.serializer(), canonicalRoot)

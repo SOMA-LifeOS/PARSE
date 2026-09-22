@@ -7,7 +7,7 @@
       {"id": "product-photo-1", "type": "product_photo", "label": "상품 정면 사진"},
       {"id": "nutrition-label-1", "type": "nutrition_label", "label": "영양성분표"}
     ],
-    "user_text": "완제품 상품 사진과 영양성분표"
+    "user_text": "2026-08-27 08:10에 40g 먹음"
   },
   "merchant_candidate": null,
   "receipt": null,
@@ -17,6 +17,7 @@
       "kind": "product_label",
       "line_id": null,
       "menu_name": null,
+      "component_role": null,
       "payload": {
         "schema_version": "fitness-nutrition-draft.v1",
         "document_id": "nutrition-label-source-1",
@@ -59,29 +60,18 @@
     {
       "client_key": "product-1",
       "product_name": "Test cereal",
-      "brand": "Test brand",
-      "manufacturer": "Test Foods",
-      "specification": "Original",
+      "brand_name": "Test brand",
+      "manufacturer_name": "Test Foods",
+      "variant_name": "Original",
+      "specification_text": "Original",
       "content_amount": 500,
       "content_unit": "g",
       "package_count": 1,
-      "variant": "Original",
       "barcodes": [
-        {"type": "ean13", "value": "8801234567890"}
+        {"scheme": "ean13", "value": "8801234567890"}
       ],
-      "candidate_type": "retail_product",
-      "source_version": "chatgpt-vision-v2",
-      "evidence": [
-        {
-          "source_attachment_ids": ["product-photo-1"],
-          "source": "상품 정면 사진",
-          "source_type": "product_photo",
-          "source_ref": "product-photo-1",
-          "field": "product_name",
-          "observed_value": "Test cereal",
-          "content_hash": null
-        }
-      ]
+      "source_attachment_ids": ["product-photo-1"],
+      "confidence": 0.93
     }
   ],
   "consumption": [
@@ -94,7 +84,7 @@
           "amount": 40,
           "unit": "g",
           "confidence": 0.92,
-          "amount_status": "estimated"
+          "amount_status": "user_provided"
         }
       ],
       "status": "unverified"
@@ -106,7 +96,7 @@
     "pricetrace_product_candidate",
     "fitness_nutrition",
     "fitness_meal",
-    "fitness_product_nutrition_link"
+    "pricetrace_product_nutrition_link"
   ],
-  "review": {"status": "ready", "blocking_issues": [], "warnings": []}
+  "review": {"status": "needs_review", "blocking_issues": [], "warnings": []}
 }

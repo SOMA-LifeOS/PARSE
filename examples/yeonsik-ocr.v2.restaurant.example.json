@@ -8,7 +8,7 @@
       {"id": "food-1", "type": "food_photo", "label": "유료 메뉴 사진"},
       {"id": "food-3", "type": "food_photo", "label": "무료 반찬 사진"}
     ],
-    "user_text": "식당 영수증과 음식 사진"
+    "user_text": "2026-08-27 19:30에 음식 메뉴를 먹었음"
   },
   "merchant_candidate": {
     "name": "Test Restaurant",
@@ -171,5 +171,5 @@
   "classification_hints": {"cashos": {"category_hint": "식비", "institution_hint": null, "payment_method_hint": "card"}},
   "links": [{"receipt_line_id": "line-1", "nutrition_client_key": "food-1"}],
   "projection_targets": ["pricetrace_receipt", "fitness_nutrition", "fitness_meal"],
-  "review": {"status": "ready", "blocking_issues": [], "warnings": []}
+  "review": {"status": "needs_review", "blocking_issues": [], "warnings": []}
 }

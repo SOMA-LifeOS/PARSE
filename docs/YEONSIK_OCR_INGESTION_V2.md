@@ -25,11 +25,17 @@ source attachment type에 `product_photo` (`PRODUCT_PHOTO`)를 추가했다. `pr
 항목은 다음 관측 사실과 evidence만 가질 수 있다.
 
 - `product_name`
-- `brand` 또는 `manufacturer`
-- `specification`, `content_amount`, `content_unit`, `package_count`
-- `variant`
-- `barcodes[]` (`type`, `value`)
-- source attachment를 가리키는 `evidence`
+- `brand_name`, `manufacturer_name`
+- `variant_name`, `specification_text`
+- `content_amount`, `content_unit`, `package_count`
+- `barcodes[]` (`scheme`, `value`)
+- `source_attachment_ids`, `confidence`
+
+위 목록이 현재 Project Product Candidate wire shape다. 이전 V2 입력의
+`brand`/`manufacturer`/`specification`/`variant`,
+`barcodes[].type`, `candidate_type`, `source_version`,
+`evidence` 형태는 decoder 호환성만을 위한 legacy 입력이며 최신 schema authority나
+normative 예제가 아니다.
 
 v2 입력에는 `catalog_product_id`, `standard_product_id`, `restaurant_menu_id`,
 `nutrition_food_id` 같은 서버 identity를 넣을 수 없다. OCR-App은
@@ -61,13 +67,24 @@ Fitness projection은 hierarchy-aware v3 RPC의 `external-reference.v1` input co
 
 ## Meal
 
-`consumption`은 `consumed_at`과 item 목록을 필수로 한다. 각 item은
-`nutrition_client_key`, `amount`, `unit`, `confidence`, `amount_status`를 가진다. `consumed_at`은 ISO-8601
-offset을 포함한 실제 식사시각이며 receipt 결제시각이나 사진시각으로 자동 대체하지 않는다.
+`consumption`은 사용자가 실제 섭취 사실을 `source.user_text`로 명시한 경우에만
+존재할 수 있다. 상품 정보, 음식 사진, 구매/결제 사실만으로 consumption을 자동 생성하지 않는다.
+각 item은 `nutrition_client_key`, `amount`, `unit`,
+`confidence`, `amount_status`를 가진다.
 
-`FITNESS_MEAL`은 사용자 검증 이후 Fitness의 `import_verified_meal_v1`로 전송한다. 각 item의
-양·단위·confidence와 실제 식사시각을 그대로 보존하며, Fitness가 반환한
-`meal_record_id`만 projection 결과로 저장한다.
+- `amount_status=user_provided`이고 `source.user_text`에 실제 섭취 진술이 있으면
+  consumption evidence gate는 `FOOD_PHOTO`를 요구하지 않는다.
+- 음식사진 기반 추정량처럼 `amount_status`가 `estimated`인 경우에는 기존처럼
+  `FOOD_PHOTO` evidence가 필요하다. `user_provided` 이외의 상태는 사진
+  evidence 요구를 유지한다.
+- `consumed_at`은 사용자가 명시한 시각만 보존한다. receipt 결제시각이나 사진시각으로
+  자동 대체하지 않으며, 값이 없는 review draft를 임의의 시각으로 채우지 않는다.
+
+완전한 값이 모인 `FITNESS_MEAL`만 사용자 검증 이후 Fitness의
+`import_verified_meal_v1`로 전송한다. 외부 JSON의 review/consumption status는
+권한이 아니며 import 시 `UNVERIFIED`로 시작한다. OCR producer가 `user_verified`
+authority를 만들지 않으며, 명시적인 local confirmation과 immutable revision 흐름은 그대로
+유지한다.
 
 ## Restaurant nutrition without a receipt
 
@@ -104,10 +121,17 @@ Nutrition kind `meal_component_estimate`는 음식 사진으로 추정한 무료
 전송한다. PriceTrace RestaurantMenu projection에는 보내지 않으며, `links`에도 포함하지
 않는다. `restaurant_menu_id`는 GPT/OCR 입력에서 확정하지 않는다.
 
+receipt line의 `food_service.benefit_kind`는 원본 benefit 의미를 보존한다. 지원값은
+`included`, `complimentary`, `review_event`, `promotion`,
+`other`이며, 값이 `null`이 아닌 line은 일반 PriceTrace price observation 후보에서
+제외한다. 0원이나 소액이라는 금액만으로 `benefit_kind`를 자동 추론하지 않는다.
+
 ## Product ↔ Nutrition dependency
 
 상품 후보가 PriceTrace에서 해결되고 같은 v2 envelope의 ProductLabel이 Fitness에서
 NutritionFood로 생성된 뒤에만 `FITNESS_PRODUCT_NUTRITION_LINK`를 실행한다.
+wire projection target은 `pricetrace_product_nutrition_link`다. 과거
+`fitness_product_nutrition_link` 값은 decoder 호환성만 유지하며 최신 예제에는 사용하지 않는다.
 
 1. PriceTrace candidate response에서 받은 `catalogProductId`를 사용한다.
 2. response에 product revision이 없으면 PriceTrace `get_product_read_v1`를 해당
@@ -123,10 +147,12 @@ NutritionFood로 생성된 뒤에만 `FITNESS_PRODUCT_NUTRITION_LINK`를 실행�
 
 v2 codec은 root/nested key를 strict하게 검사하고, candidate evidence가 실제
 `PRODUCT_PHOTO` attachment를 참조하는지, component가 PriceTrace menu identity를 넣지
-않는지, consumption에 실제 offset 시각과 item 값을 갖는지 검증한다. `component_role`과
-`amount_status`는 Fitness provenance까지 전달한다. 외부 `review.status`나
-`consumption.status`는 서버 권한으로 취급하지 않고 항상 `UNVERIFIED`로 시작하며, production
-UI에서 명시적으로 확정한 뒤에만 `USER_VERIFIED`가 된다.
+않는지, consumption item이 nutrition을 참조하는지 검증한다. incomplete consumption은
+review draft로 남을 수 있으며, 완전한 meal projection에 필요한 값과 explicit verification은
+별도로 확인한다. `component_role`과 `amount_status`는 Fitness provenance까지 전달한다.
+외부 `review.status`나 `consumption.status`는 서버 권한으로 취급하지 않고 항상
+`UNVERIFIED`로 시작하며, local UI에서 명시적으로 확정한 뒤에만 `USER_VERIFIED`가 된다.
+현재 예제의 review wire status는 `needs_review`이며, `ready`가 confirmation을 대신하지 않는다.
 
 - `examples/yeonsik-ocr.v2.packaged-product.example.json`
 - `examples/yeonsik-ocr.v2.packaged-product.text-lookup.example.json`
@@ -136,9 +162,12 @@ UI에서 명시적으로 확정한 뒤에만 `USER_VERIFIED`가 된다.
 로컬 검증:
 
 ```text
-gradlew.bat :receipt-scanner:testDebugUnitTest :app:testDebugUnitTest --no-daemon
-gradlew.bat :app:assembleDebug --no-daemon
+gradlew.bat :core:test :app:testDebugUnitTest :desktop-app:test --no-daemon
 ```
 
 이 검증은 codec, evidence gate, projection payload/재시도와 컴파일을 확인한다. 실제
 Supabase RPC/RLS, 계정 세션, Fitness/PriceTrace remote 결과와 물리기기 E2E의 증명은 별도다.
+특히 Fitness actual RPC가 아직 `external-reference.v1`을 지원하지 않는 cross-repo blocker가
+있어도 OCR-App은 `nutrition-label.v1`로 임시 변환하거나 external reference provenance를
+손실시키지 않는다. 최신 canonical authoritative contract는 OCR Project의 최신 SPEC이며,
+이 저장소의 예제는 테스트 fixture이지 별도 schema authority가 아니다.

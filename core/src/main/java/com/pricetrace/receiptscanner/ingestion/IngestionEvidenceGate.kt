@@ -77,6 +77,10 @@ object IngestionEvidenceGate {
             },
         )
         evidenceResults.firstOrNull { !it.isAllowed }?.let { return it }
+        val consumptionEvidence = evaluateConsumptionEvidence(envelope, artifactKeys)
+        if (consumptionEvidence != null && !consumptionEvidence.isAllowed) {
+            return consumptionEvidence
+        }
         val receiptFreeRestaurantNutrition = isReceiptFreeRestaurantNutrition(envelope)
         val isMerchantArtifactOnly =
             artifactKeys == setOf(IngestionArtifactKeys.MERCHANT_CANDIDATE) &&
@@ -89,6 +93,11 @@ object IngestionEvidenceGate {
             // User text plus a validated public nutrition reference is source-backed review input.
             // This only satisfies the evidence gate; confirmation still has to be explicit and
             // therefore never creates USER_VERIFIED state here.
+            return IngestionEvidenceResult(isAllowed = true)
+        }
+        if (requiredTypes.isEmpty() && isExplicitUserProvidedConsumption(envelope, artifactKeys)) {
+            // A reviewed consumption artifact can be source-backed by the user's statement alone.
+            // Keep this scoped to consumption so unrelated artifacts still require their evidence.
             return IngestionEvidenceResult(isAllowed = true)
         }
         val scopedEvidence = if (artifactKeys == null || requiredTypes.isEmpty()) {
@@ -274,6 +283,45 @@ object IngestionEvidenceGate {
         return IngestionEvidenceResult(true)
     }
 
+    private fun evaluateConsumptionEvidence(
+        envelope: YeonsikOcrEnvelope,
+        artifactKeys: Set<String>?,
+    ): IngestionEvidenceResult? {
+        if (envelope.schemaVersion != YEONSIK_OCR_V2_SCHEMA) return null
+        val selected = envelope.consumption.filter { consumption ->
+            artifactKeys == null ||
+                IngestionArtifactKeys.consumption(consumption.clientKey) in artifactKeys
+        }
+        if (selected.isEmpty()) return null
+        return if (hasExplicitConsumptionStatement(envelope.source.userText)) {
+            IngestionEvidenceResult(isAllowed = true)
+        } else {
+            IngestionEvidenceResult(false, listOf("consumption_user_statement_required"))
+        }
+    }
+
+    private fun isExplicitUserProvidedConsumption(
+        envelope: YeonsikOcrEnvelope,
+        artifactKeys: Set<String>?,
+    ): Boolean {
+        val selected = envelope.consumption.filter { consumption ->
+            artifactKeys == null ||
+                IngestionArtifactKeys.consumption(consumption.clientKey) in artifactKeys
+        }
+        return selected.isNotEmpty() &&
+            selected.all { consumption ->
+                consumption.items.isNotEmpty() &&
+                    consumption.items.all { item -> item.amountStatus == "user_provided" }
+            } &&
+            hasExplicitConsumptionStatement(envelope.source.userText)
+    }
+
+    private fun hasExplicitConsumptionStatement(userText: String?): Boolean {
+        val value = userText?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+        return KOREAN_CONSUMPTION_STATEMENT.containsMatchIn(value) ||
+            ENGLISH_CONSUMPTION_STATEMENT.containsMatchIn(value)
+    }
+
     private fun requiredEvidenceTypes(
         envelope: YeonsikOcrEnvelope,
         artifactKeys: Set<String>?,
@@ -295,8 +343,14 @@ object IngestionEvidenceGate {
                     is IngestionNutrition.MealComponentEstimate -> add(SourceAttachmentType.FOOD_PHOTO)
                 }
             }
-        if (artifactKeys == null || artifactKeys.any { it.startsWith("${IngestionArtifactKeys.CONSUMPTION}:") }) {
-            if (envelope.consumption.isNotEmpty()) add(SourceAttachmentType.FOOD_PHOTO)
+        val selectedConsumption = envelope.consumption.filter { consumption ->
+            artifactKeys == null ||
+                IngestionArtifactKeys.consumption(consumption.clientKey) in artifactKeys
+        }
+        if (selectedConsumption.any { consumption ->
+                consumption.items.any { item -> item.amountStatus != "user_provided" }
+            }) {
+            add(SourceAttachmentType.FOOD_PHOTO)
         }
         if (envelope.schemaVersion != YEONSIK_OCR_V4_SCHEMA) {
             val productArtifactSelected = artifactKeys == null || artifactKeys.any { key ->
@@ -335,8 +389,7 @@ object IngestionEvidenceGate {
         if (envelope.schemaVersion != YEONSIK_OCR_V2_SCHEMA ||
             envelope.mode != IngestionMode.PACKAGED_PRODUCT ||
             envelope.source.sourceFiles.isNotEmpty() ||
-            envelope.source.userText.isNullOrBlank() ||
-            envelope.consumption.isNotEmpty()
+            envelope.source.userText.isNullOrBlank()
         ) return false
 
         val selectedNutrition = envelope.nutrition.filter { item ->
@@ -345,7 +398,11 @@ object IngestionEvidenceGate {
         val selectedCandidates = envelope.productCandidates.filter { candidate ->
             artifactKeys == null || IngestionArtifactKeys.productCandidate(candidate.clientKey) in artifactKeys
         }
-        if (selectedNutrition.isEmpty() && selectedCandidates.isEmpty()) return false
+        val selectedConsumption = envelope.consumption.filter { consumption ->
+            artifactKeys == null ||
+                IngestionArtifactKeys.consumption(consumption.clientKey) in artifactKeys
+        }
+        if (selectedNutrition.isEmpty() && selectedCandidates.isEmpty() && selectedConsumption.isEmpty()) return false
         val nutritionIsTextBacked = selectedNutrition.all { item ->
             item is IngestionNutrition.ProductLabel &&
                 item.draft.sourceType == NutritionContract.EXTERNAL_REFERENCE_SOURCE_TYPE
@@ -357,6 +414,16 @@ object IngestionEvidenceGate {
                     evidence.sourceType == "user_statement" && evidence.sourceAttachmentIds.isEmpty()
                 }
         }
-        return nutritionIsTextBacked && candidatesAreTextBacked
+        val consumptionIsTextBacked = selectedConsumption.all { consumption ->
+            consumption.items.isNotEmpty() &&
+                consumption.items.all { item -> item.amountStatus == "user_provided" } &&
+                hasExplicitConsumptionStatement(envelope.source.userText)
+        }
+        return nutritionIsTextBacked && candidatesAreTextBacked && consumptionIsTextBacked
     }
+
+    private val KOREAN_CONSUMPTION_STATEMENT =
+        Regex("(먹었|먹음|먹었다|먹었습니다|먹었어|먹었어요|먹은|섭취량|섭취한|섭취했|섭취함|섭취했다|섭취했습니다|마셨|마심|마셨습니다|드셨)")
+    private val ENGLISH_CONSUMPTION_STATEMENT =
+        Regex("""\b(?:ate|eaten|consumed|drank|had)\b""", RegexOption.IGNORE_CASE)
 }
