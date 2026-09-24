@@ -28,6 +28,8 @@ import com.pricetrace.receiptscanner.publisher.PriceObservationFailureKind
 class DesktopProjectionBundle(
     private val config: DesktopRuntimeConfig = DesktopRuntimeConfig.load(),
     private val evidenceArchivePortOverride: EvidenceArchivePort? = null,
+    private val submittersOverride: Map<IngestionProjection, IngestionProjectionSubmitter>? = null,
+    private val authenticationOverride: (suspend (Set<IngestionProjection>, YeonsikOcrEnvelope?) -> List<String>)? = null,
 ) {
     val evidenceStore = DesktopEvidenceSupabaseStore(config.evidence)
     val evidenceArchivePort: EvidenceArchivePort = evidenceArchivePortOverride ?: EvidenceSupabaseArchivePort(
@@ -56,7 +58,7 @@ class DesktopProjectionBundle(
         }
     }
 
-    val submitters: Map<IngestionProjection, IngestionProjectionSubmitter> = mapOf(
+    val submitters: Map<IngestionProjection, IngestionProjectionSubmitter> = submittersOverride ?: mapOf(
         IngestionProjection.PRICETRACE_RECEIPT to PriceTraceCanonicalProjectionSubmitter(priceTraceCanonicalGateway),
         IngestionProjection.PRICETRACE_PRICE_OBSERVATION to PriceTraceCanonicalProjectionSubmitter(priceTraceCanonicalGateway),
         IngestionProjection.PRICETRACE_MERCHANT_CANDIDATE to PriceTraceCanonicalProjectionSubmitter(priceTraceCanonicalGateway),
@@ -74,7 +76,7 @@ class DesktopProjectionBundle(
     suspend fun ensureAuthenticated(
         activeProjections: Set<IngestionProjection>,
         envelope: YeonsikOcrEnvelope? = null,
-    ): List<String> = buildList {
+    ): List<String> = authenticationOverride?.invoke(activeProjections, envelope) ?: buildList {
         val priceTraceIdentityNeeded = envelope?.receipt != null && activeProjections.any {
             it == IngestionProjection.CASHOS_RECEIPT ||
                 it == IngestionProjection.FITNESS_NUTRITION ||

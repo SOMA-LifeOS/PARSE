@@ -145,7 +145,13 @@ fun ReviewWorkspace(
                 developerInfoVisible = developerInfoVisible,
             )
             state.error?.let { ValidationMessage(it, CollectorStatusKind.ERROR) }
-            state.notice?.let { ValidationMessage(it, CollectorStatusKind.PROCESSING, recoveryHint = null) }
+            state.notice?.let {
+                ValidationMessage(
+                    it,
+                    if (state.busy) CollectorStatusKind.PROCESSING else CollectorStatusKind.COMPLETE,
+                    recoveryHint = null,
+                )
+            }
 
             if (state.bundleMetadata?.archiveStatus == DesktopEvidenceArchiveStatus.FAILED) {
                 InlineRecoveryAction(

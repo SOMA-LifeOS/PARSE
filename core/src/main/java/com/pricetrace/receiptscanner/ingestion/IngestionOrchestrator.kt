@@ -457,7 +457,10 @@ class IngestionOrchestrator(
         if (current.status == ProjectionStatus.DISABLED || current.status == ProjectionStatus.UPLOADED) return current
         if (fingerprint(envelope) != session.canonicalFingerprint) {
             val invalidated = invalidateVerification(session, envelope, "canonical_fingerprint_mismatch")
-            return invalidated.projections.first { it.projection == projection }
+            val invalidatedProjection = invalidated.projections.first { it.projection == projection }
+            return persistBlocked(
+                invalidated, projection, invalidatedProjection, "canonical_fingerprint_mismatch",
+            )
         }
         if (projection == IngestionProjection.PRICETRACE_PRICE_OBSERVATION &&
             envelope.priceObservations.isNotEmpty() &&
@@ -536,13 +539,20 @@ class IngestionOrchestrator(
         )
         session = session.copy(updatedAt = now(), projections = session.projections.replace(attempted))
         store.save(session)
+        val projectionEnvelope = if (projection in setOf(
+                IngestionProjection.PRICETRACE_RECEIPT,
+                IngestionProjection.PRICETRACE_PRICE_OBSERVATION,
+            ) && envelope.receipt != null
+        ) {
+            envelope.copy(receipt = toVerifiedPriceTraceReceipt(envelope.receipt))
+        } else envelope
         val request = ProjectionRequest(
             ingestionId = ingestionId,
             projection = projection,
             canonicalPayload = YeonsikOcrEnvelopeCodec.encode(envelope),
             resolvedIdentity = resolvedIdentity,
             idempotencyKey = key,
-            envelope = envelope,
+            envelope = projectionEnvelope,
             localDocumentId = session.localDocumentId,
             revisionSeq = projectionRevisionSeq,
             canonicalFingerprint = session.canonicalFingerprint,

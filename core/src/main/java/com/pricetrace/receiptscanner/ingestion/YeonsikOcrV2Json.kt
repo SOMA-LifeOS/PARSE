@@ -79,7 +79,7 @@ object YeonsikOcrV2Json {
             ?.toSet()
             .orEmpty()
         val hints = decodeHints(root.objectValue("classification_hints"))
-        val externalReview = decodeReview(root.objectValue("review"))
+        val review = decodeReview(root.objectValue("review"), preservePersistedVerification)
         return YeonsikOcrEnvelope(
             mode = mode,
             source = source,
@@ -90,11 +90,7 @@ object YeonsikOcrV2Json {
             classificationHints = hints,
             links = links,
             targets = targets,
-            review = IngestionReview(
-                status = IngestionReviewStatus.NEEDS_REVIEW,
-                blockingIssues = emptyList(),
-                warnings = externalReview.warnings,
-            ),
+            review = review,
             productCandidates = productCandidates,
             schemaVersion = YEONSIK_OCR_V2_SCHEMA,
         ).also(::validate)
@@ -631,15 +627,15 @@ object YeonsikOcrV2Json {
             .mapValues { (_, value) -> value.takeUnless { it == JsonNull }?.jsonPrimitive?.contentOrNull }
     }
 
-    private fun decodeReview(root: JsonObject): IngestionReview {
+    private fun decodeReview(root: JsonObject, preservePersistedVerification: Boolean): IngestionReview {
         requireKeys(root, REVIEW_KEYS)
         // The producer's review status is descriptive input only. It is still parsed so malformed
         // or unknown status values cannot silently cross the validation boundary.
-        IngestionReviewStatus.entries.firstOrNull { it.wireValue == root.string("status") }
+        val declaredStatus = IngestionReviewStatus.entries.firstOrNull { it.wireValue == root.string("status") }
             ?: error("Unsupported v2 review status")
         return IngestionReview(
-            status = IngestionReviewStatus.NEEDS_REVIEW,
-            blockingIssues = root.arrayValue("blocking_issues").strings(),
+            status = if (preservePersistedVerification) declaredStatus else IngestionReviewStatus.NEEDS_REVIEW,
+            blockingIssues = if (preservePersistedVerification) root.arrayValue("blocking_issues").strings() else emptyList(),
             warnings = root.arrayValue("warnings").strings(),
         )
     }

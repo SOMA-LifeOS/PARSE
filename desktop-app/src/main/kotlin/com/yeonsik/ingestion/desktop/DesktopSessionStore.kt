@@ -8,6 +8,7 @@ import com.pricetrace.receiptscanner.ingestion.LocalEvidence
 import com.pricetrace.receiptscanner.ingestion.ProjectionState
 import com.pricetrace.receiptscanner.ingestion.ProjectionStatus
 import com.pricetrace.receiptscanner.ingestion.SourceAttachmentType
+import com.pricetrace.receiptscanner.ingestion.VerificationBasis
 import com.pricetrace.receiptscanner.ingestion.EvidenceArchiveCheckpoint
 import com.pricetrace.receiptscanner.ingestion.CanonicalRevisionArchiveRequest
 import com.pricetrace.receiptscanner.ingestion.bundleFingerprintFor
@@ -53,6 +54,8 @@ data class DesktopSessionRecord(
     val evidence: List<DesktopEvidenceAttachment>,
     val bundle: DesktopBundleMetadata? = null,
     val reviewEdits: List<CanonicalReviewEdit> = emptyList(),
+    /** Local-only V2 review authority; never part of the external yeonsik-ocr.v2 JSON. */
+    val verificationBasis: VerificationBasis? = null,
 )
 
 enum class DesktopBundleValidationStatus { VALID, INVALID }
@@ -208,6 +211,7 @@ class DesktopSessionStore(
             put("evidence", record.evidence.attachmentsToJson())
             put("bundle", record.bundle?.let(::encodeBundle) ?: JsonNull)
             put("review_edits", kotlinx.serialization.json.JsonArray(record.reviewEdits.map(::encodeEdit)))
+            put("verification_basis", record.verificationBasis?.wireValue?.let(::JsonPrimitive) ?: JsonNull)
         },
     )
 
@@ -237,6 +241,7 @@ class DesktopSessionStore(
                 root["bundle"]?.takeUnless { it == JsonNull }?.jsonObject?.let(::decodeBundle)
             } else null,
             reviewEdits = (root["review_edits"] as? kotlinx.serialization.json.JsonArray).orEmpty().map(::decodeEdit),
+            verificationBasis = root.nullableString("verification_basis")?.let(VerificationBasis::fromWireValue),
         )
     }
 

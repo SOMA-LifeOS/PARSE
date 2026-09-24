@@ -1,6 +1,13 @@
 package com.yeonsik.ingestion.desktop
 
 import com.pricetrace.receiptscanner.importer.ExternalJsonImporter
+import com.pricetrace.receiptscanner.domain.ConfidenceLevel
+import com.pricetrace.receiptscanner.domain.StableIds
+import com.pricetrace.receiptscanner.domain.TranscriptionStatus
+import com.pricetrace.receiptscanner.ingestion.IngestionProjectionSubmitter
+import com.pricetrace.receiptscanner.ingestion.ProjectionRequest
+import com.pricetrace.receiptscanner.ingestion.ProjectionStatus
+import com.pricetrace.receiptscanner.ingestion.ProjectionSubmission
 import com.pricetrace.receiptscanner.ingestion.InMemoryIngestionSessionStore
 import com.pricetrace.receiptscanner.ingestion.IngestionOrchestrator
 import com.pricetrace.receiptscanner.ingestion.IngestionProjection
@@ -47,6 +54,125 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class DesktopIngestionRegressionTest {
+    @Test
+    fun `v2 restaurant archive verify reload submits verified PT copy once`() = runBlocking {
+        val store = DesktopSessionStore(Files.createTempDirectory("yeonsik-v2-submit-reload"))
+        val requests = mutableListOf<ProjectionRequest>()
+        val bundle = DesktopProjectionBundle(
+            config = DesktopRuntimeConfig.load(emptyMap(), store.directory.resolve("external.env")),
+            evidenceArchivePortOverride = SuccessfulArchivePort(),
+            submittersOverride = mapOf(
+                IngestionProjection.PRICETRACE_RECEIPT to object : IngestionProjectionSubmitter {
+                    override suspend fun submit(request: ProjectionRequest): ProjectionSubmission {
+                        requests += request
+                        return ProjectionSubmission.Success("pt-receipt-1")
+                    }
+                },
+            ),
+            authenticationOverride = { _, _ -> emptyList() },
+        )
+        val controller = DesktopIngestionController(store = store, bundle = bundle)
+        controller.importBundle(writeRestaurantBundle(store.directory, "restaurant"))
+        assertEquals(DesktopEvidenceArchiveStatus.ARCHIVED, controller.state.value.bundleMetadata?.archiveStatus)
+        val canonicalBefore = requireNotNull(controller.state.value.envelope?.receipt)
+        assertEquals(TranscriptionStatus.PARSED, canonicalBefore.document.source.transcriptionStatus)
+        assertTrue(canonicalBefore.lineItems.all { it.confidence != ConfidenceLevel.USER_VERIFIED })
+
+        controller.submit(setOf(IngestionProjection.PRICETRACE_RECEIPT))
+        assertTrue(controller.state.value.error.orEmpty().contains("검수"))
+        assertTrue(requests.isEmpty())
+
+        controller.verify(VerificationBasis.SOURCE_EVIDENCE)
+        val verified = requireNotNull(controller.state.value.session)
+        assertEquals(verified.canonicalFingerprint, verified.verifiedCanonicalFingerprint)
+        assertEquals(IngestionReviewStatus.READY, controller.state.value.envelope?.review?.status)
+
+        val reloaded = DesktopIngestionController(store = store, bundle = bundle)
+        reloaded.load(verified.ingestionId)
+        val reloadedSession = requireNotNull(reloaded.state.value.session)
+        val reloadedEnvelope = requireNotNull(reloaded.state.value.envelope)
+        assertEquals(
+            reloadedSession.canonicalFingerprint,
+            StableIds.sha256("ingestion|${YeonsikOcrEnvelopeCodec.canonicalize(reloadedEnvelope)}"),
+        )
+        assertEquals(reloadedSession.canonicalFingerprint, reloadedSession.verifiedCanonicalFingerprint)
+        assertEquals(IngestionReviewStatus.READY, reloadedEnvelope.review.status)
+
+        reloaded.submit(setOf(IngestionProjection.PRICETRACE_RECEIPT))
+        assertEquals(1, requests.size)
+        val pt = requireNotNull(reloaded.state.value.session).projections.first {
+            it.projection == IngestionProjection.PRICETRACE_RECEIPT
+        }
+        assertEquals(ProjectionStatus.UPLOADED, pt.status)
+        assertTrue(pt.attemptCount >= 1)
+        assertTrue(reloaded.state.value.notice.orEmpty().contains("전체 전송 성공"))
+        assertEquals(
+            TranscriptionStatus.USER_VERIFIED,
+            requests.single().envelope?.receipt?.document?.source?.transcriptionStatus,
+        )
+        assertTrue(requests.single().envelope!!.receipt!!.lineItems.all {
+            it.confidence == ConfidenceLevel.USER_VERIFIED
+        })
+        assertEquals(
+            TranscriptionStatus.PARSED,
+            reloaded.state.value.envelope?.receipt?.document?.source?.transcriptionStatus,
+        )
+        assertEquals(
+            TranscriptionStatus.PARSED,
+            YeonsikOcrEnvelopeCodec.decode(
+                requests.single().canonicalPayload, reloadedSession.localDocumentId,
+                preservePersistedVerification = true,
+            ).receipt?.document?.source?.transcriptionStatus,
+        )
+    }
+
+    @Test
+    fun `v2 manual verification basis survives local reload only`() = runBlocking {
+        val store = DesktopSessionStore(Files.createTempDirectory("yeonsik-v2-manual-basis"))
+        val bundle = DesktopProjectionBundle(
+            config = DesktopRuntimeConfig.load(emptyMap(), store.directory.resolve("external.env")),
+            evidenceArchivePortOverride = SuccessfulArchivePort(),
+        )
+        val controller = DesktopIngestionController(store = store, bundle = bundle)
+        controller.importBundle(writeRestaurantBundle(store.directory, "manual-basis"))
+        controller.verify(VerificationBasis.MANUAL_CANONICAL_REVIEW)
+        assertEquals(VerificationBasis.MANUAL_CANONICAL_REVIEW, controller.state.value.envelope?.review?.verificationBasis)
+        val reloaded = DesktopIngestionController(store = store, bundle = bundle)
+        reloaded.load(requireNotNull(controller.state.value.ingestionId))
+        assertEquals(VerificationBasis.MANUAL_CANONICAL_REVIEW, reloaded.state.value.envelope?.review?.verificationBasis)
+        assertEquals(
+            controller.state.value.session?.canonicalFingerprint,
+            reloaded.state.value.session?.canonicalFingerprint,
+        )
+        assertTrue(
+            controller.state.value.canonicalJson.contains("manual_canonical_review").not(),
+        )
+    }
+
+    @Test
+    fun `desktop reports no submitter call as blocked not success`() = runBlocking {
+        val store = DesktopSessionStore(Files.createTempDirectory("yeonsik-v2-no-submitter"))
+        val bundle = DesktopProjectionBundle(
+            config = DesktopRuntimeConfig.load(emptyMap(), store.directory.resolve("external.env")),
+            evidenceArchivePortOverride = SuccessfulArchivePort(),
+            submittersOverride = emptyMap(),
+            authenticationOverride = { _, _ -> emptyList() },
+        )
+        val controller = DesktopIngestionController(store = store, bundle = bundle)
+        controller.importBundle(writeRestaurantBundle(store.directory, "no-submitter"))
+        controller.verify(VerificationBasis.SOURCE_EVIDENCE)
+        controller.submit(setOf(IngestionProjection.PRICETRACE_RECEIPT))
+        val pt = requireNotNull(controller.state.value.session).projections.first {
+            it.projection == IngestionProjection.PRICETRACE_RECEIPT
+        }
+        assertEquals(ProjectionStatus.BLOCKED, pt.status)
+        assertEquals(0, pt.attemptCount)
+        assertEquals("projection_not_configured", pt.lastError)
+        assertTrue(controller.state.value.notice == null)
+        assertTrue(controller.state.value.error.orEmpty().contains("projection_not_configured"))
+        assertFalse(controller.state.value.busy)
+    }
+
     @Test
     fun `failure diagnostic JSON reports status reason and recognized details safely`() {
         val directory = Files.createTempDirectory("yeonsik-diagnostic-json")
@@ -689,6 +815,49 @@ class DesktopIngestionRegressionTest {
             zip.write(YeonsikBundleManifestCodec.encode(manifest).toByteArray())
             zip.closeEntry()
             evidence?.let { item ->
+                zip.putNextEntry(ZipEntry(item.path))
+                zip.write(evidenceBytes)
+                zip.closeEntry()
+            }
+        }
+        return path
+    }
+
+    private fun writeRestaurantBundle(directory: Path, name: String): Path {
+        val canonical = readExample("yeonsik-ocr.v2.restaurant.example.json")
+        val canonicalBytes = canonical.toByteArray()
+        val evidenceBytes = "restaurant source image".toByteArray()
+        val sources = listOf(
+            "receipt-1" to SourceAttachmentType.RECEIPT,
+            "food-1" to SourceAttachmentType.FOOD_PHOTO,
+            "food-3" to SourceAttachmentType.FOOD_PHOTO,
+        )
+        val evidence = sources.map { (id, type) ->
+            YeonsikBundleEvidence(
+                sourceFileId = id,
+                type = type,
+                path = "evidence/$id.jpg",
+                sha256 = sha256(evidenceBytes),
+                mimeType = "image/jpeg",
+                byteSize = evidenceBytes.size.toLong(),
+                originalFilename = "$id.jpg",
+            )
+        }
+        val manifest = YeonsikBundleManifest(
+            bundleVersion = YEONSIK_BUNDLE_VERSION,
+            canonicalPath = "canonical.json",
+            canonicalSha256 = sha256(canonicalBytes),
+            evidence = evidence,
+        )
+        val path = directory.resolve("$name.yeonsik")
+        ZipOutputStream(Files.newOutputStream(path)).use { zip ->
+            zip.putNextEntry(ZipEntry("canonical.json"))
+            zip.write(canonicalBytes)
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("manifest.json"))
+            zip.write(YeonsikBundleManifestCodec.encode(manifest).toByteArray())
+            zip.closeEntry()
+            evidence.forEach { item ->
                 zip.putNextEntry(ZipEntry(item.path))
                 zip.write(evidenceBytes)
                 zip.closeEntry()

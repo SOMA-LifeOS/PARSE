@@ -718,7 +718,10 @@ class DesktopIngestionController(
                     }
                 }
             }
-            persistRecord(latest, currentState.rawJson, canonicalJson, currentState.evidence, bundleMetadata)
+            persistRecord(
+                latest, currentState.rawJson, canonicalJson, currentState.evidence, bundleMetadata,
+                verificationBasis = verificationBasis,
+            )
             publish(
                 session = latest,
                 envelope = confirmation.envelope,
@@ -781,8 +784,15 @@ class DesktopIngestionController(
                 )
                 return
             }
-            val projections = useCase.submitSelected(session.ingestionId, envelope, selected)
+            val scope = buildSet {
+                fun addWithDependencies(projection: IngestionProjection) {
+                    if (add(projection)) plan.dependencies[projection].orEmpty().forEach(::addWithDependencies)
+                }
+                selected.forEach(::addWithDependencies)
+            }
+            useCase.submitSelected(session.ingestionId, envelope, selected)
             val latest = requireNotNull(store.get(session.ingestionId))
+            val outcome = submitOutcome(session.projections, latest.projections, scope)
             persistRecord(latest, currentState.rawJson, currentState.canonicalJson, currentState.evidence)
             publish(
                 session = latest,
@@ -790,8 +800,8 @@ class DesktopIngestionController(
                 rawJson = currentState.rawJson,
                 canonicalJson = currentState.canonicalJson,
                 evidence = currentState.evidence,
-                notice = "전송 작업이 끝났습니다: ${projectionSummary(projections)}",
-                error = null,
+                notice = outcome.first,
+                error = outcome.second,
             )
         } catch (error: Exception) {
             _state.value = _state.value.copy(error = error.message ?: error.javaClass.simpleName, notice = null)
@@ -862,21 +872,31 @@ class DesktopIngestionController(
 
     private fun currentEnvelope(): YeonsikOcrEnvelope = _state.value.schema?.let {
         _state.value.canonicalJson.takeIf(String::isNotBlank)?.let { canonical ->
-            YeonsikOcrEnvelopeCodec.decode(
+            val decoded = YeonsikOcrEnvelopeCodec.decode(
                 value = canonical,
                 localDocumentId = _state.value.localDocumentId ?: error("로컬 문서 ID가 없습니다."),
                 preservePersistedVerification = true,
             )
+            if (decoded.schemaVersion == com.pricetrace.receiptscanner.ingestion.YEONSIK_OCR_V2_SCHEMA) {
+                decoded.copy(review = decoded.review.copy(
+                    verificationBasis = _state.value.envelope?.review?.verificationBasis
+                        ?: VerificationBasis.SOURCE_EVIDENCE,
+                ))
+            } else decoded
         }
     } ?: error("파싱된 정본 자료가 없습니다.")
 
     private fun loadRecord(record: DesktopSessionRecord, notice: String) {
         require(record.canonicalJson.isNotBlank()) { "저장된 세션에 정본 JSON이 없습니다." }
-        val envelope = YeonsikOcrEnvelopeCodec.decode(
+        val decoded = YeonsikOcrEnvelopeCodec.decode(
             value = record.canonicalJson,
             localDocumentId = record.session.localDocumentId,
             preservePersistedVerification = true,
         )
+        val envelope = if (decoded.schemaVersion == com.pricetrace.receiptscanner.ingestion.YEONSIK_OCR_V2_SCHEMA &&
+            record.verificationBasis != null
+        ) decoded.copy(review = decoded.review.copy(verificationBasis = record.verificationBasis))
+        else decoded
         publish(
             session = record.session,
             envelope = envelope,
@@ -897,6 +917,7 @@ class DesktopIngestionController(
         evidence: List<DesktopEvidenceAttachment>,
         bundleMetadata: DesktopBundleMetadata? = _state.value.bundleMetadata,
         reviewEdits: List<CanonicalReviewEdit> = _state.value.reviewEdits,
+        verificationBasis: VerificationBasis? = _state.value.envelope?.review?.verificationBasis,
     ) {
         store.saveRecord(
             DesktopSessionRecord(
@@ -906,6 +927,7 @@ class DesktopIngestionController(
                 evidence = evidence,
                 bundle = bundleMetadata,
                 reviewEdits = reviewEdits,
+                verificationBasis = verificationBasis,
             ),
         )
     }
@@ -991,23 +1013,54 @@ class DesktopIngestionController(
         pageId = evidence.pageId,
     )
 
+    private fun submitOutcome(
+        before: List<ProjectionState>,
+        after: List<ProjectionState>,
+        scope: Set<IngestionProjection>,
+    ): Pair<String?, String?> {
+        val previous = before.associateBy(ProjectionState::projection)
+        val relevant = after.filter { it.projection in scope }
+        if (relevant.isEmpty()) return null to "전송되지 않았습니다: 선택한 대상의 상태가 없습니다."
+        val summary = projectionSummary(relevant)
+        val unresolved = relevant.filter { it.status != ProjectionStatus.UPLOADED }
+        if (unresolved.isEmpty()) return "전체 전송 성공: $summary" to null
+        val details = unresolved.joinToString(", ") { state ->
+            val reason = state.lastError ?: when {
+                state.status == ProjectionStatus.PENDING &&
+                    state.attemptCount == previous[state.projection]?.attemptCount -> "전송 미시도/내부 상태 오류"
+                state.status == ProjectionStatus.PENDING -> "전송 후 대기 상태/내부 상태 오류"
+                else -> DesktopUiLabels.projectionStatus(state.status)
+            }
+            "${DesktopUiLabels.projection(state.projection)}이 $reason 로 실행되지 않았습니다"
+        }
+        if (relevant.any { it.status == ProjectionStatus.UPLOADED }) {
+            return "일부 전송 성공: $summary" to "나머지 전송 실패: $details"
+        }
+        val category = when {
+            unresolved.any { it.status == ProjectionStatus.FAILED } -> "전송 실패"
+            unresolved.any { it.status == ProjectionStatus.BLOCKED } -> "전송 차단"
+            else -> "전송되지 않았습니다"
+        }
+        return null to "$category: $details"
+    }
+
     private fun projectionSummary(projections: List<ProjectionState>): String = projections
         .filterNot { it.status == ProjectionStatus.DISABLED }
         .joinToString(", ") { state ->
             val base = "${DesktopUiLabels.projection(state.projection)}=${DesktopUiLabels.projectionStatus(state.status)}"
-            if (state.projection != IngestionProjection.PRICETRACE_PRICE_OBSERVATION) {
+            if (state.projection != IngestionProjection.PRICETRACE_PRICE_OBSERVATION ||
+                state.status != ProjectionStatus.UPLOADED
+            ) {
                 base
             } else {
                 val metadata = state.metadataJson?.let {
                     runCatching { Json.parseToJsonElement(it).jsonObject }.getOrNull()
                 }
-                val sourceSaved = (metadata?.get("sourceSaved") as? JsonPrimitive)
-                    ?.contentOrNull ?: "unknown"
-                val observationCreated = (metadata?.get("observationCreated") as? JsonPrimitive)
-                    ?.contentOrNull ?: "unknown"
-                val sourceSavedLabel = booleanMetadataLabel(sourceSaved)
-                val observationCreatedLabel = booleanMetadataLabel(observationCreated)
-                "$base (원본 저장: $sourceSavedLabel, 관측 생성: $observationCreatedLabel)"
+                val sourceSaved = (metadata?.get("sourceSaved") as? JsonPrimitive)?.contentOrNull
+                val observationCreated = (metadata?.get("observationCreated") as? JsonPrimitive)?.contentOrNull
+                if (sourceSaved == null && observationCreated == null) base
+                else "$base (원본 저장: ${booleanMetadataLabel(sourceSaved.orEmpty())}, " +
+                    "관측 생성: ${booleanMetadataLabel(observationCreated.orEmpty())})"
             }
         }
 
