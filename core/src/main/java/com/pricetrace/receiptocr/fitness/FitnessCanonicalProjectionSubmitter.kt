@@ -6,11 +6,16 @@ import com.pricetrace.receiptscanner.ingestion.IngestionProjection
 import com.pricetrace.receiptscanner.ingestion.IngestionProjectionSubmitter
 import com.pricetrace.receiptscanner.ingestion.ProjectionRequest
 import com.pricetrace.receiptscanner.ingestion.ProjectionSubmission
+import com.pricetrace.receiptscanner.ingestion.PriceTraceIdentity
 import com.pricetrace.receiptscanner.ingestion.PriceTraceIdentityJson
 import com.pricetrace.receiptscanner.ingestion.YEONSIK_OCR_V3_SCHEMA
 import com.pricetrace.receiptscanner.nutrition.NutritionContract
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import java.util.UUID
 import kotlinx.serialization.json.buildJsonArray
 
 /** Publishes only canonical Nutrition contracts for the integrated OCR envelope. */
@@ -80,7 +85,10 @@ class FitnessCanonicalProjectionSubmitter(
                             idempotencyKey = itemKey,
                             restaurantName = restaurantName,
                             item = item,
-                            priceTraceIdentity = priceTraceIdentity,
+                            priceTraceIdentity = exactRestaurantMenuIdentity(
+                                request.resolvedIdentity?.priceTrace,
+                                item.lineId,
+                            ),
                             useV3Contract = useV3Contract,
                         )
                     }
@@ -174,4 +182,30 @@ class FitnessCanonicalProjectionSubmitter(
     private companion object {
         val json = Json { ignoreUnknownKeys = true }
     }
+}
+
+/** Only send a restaurant link when every identity value came from PriceTrace. */
+private fun exactRestaurantMenuIdentity(
+    identity: PriceTraceIdentity?,
+    lineId: String?,
+): JsonObject? {
+    if (identity == null || lineId.isNullOrBlank()) return null
+    val line = identity.lineFor(lineId) ?: return null
+    val restaurantId = identity.restaurantId.asUuidOrNull() ?: return null
+    val restaurantLocationId = identity.restaurantLocationId.asUuidOrNull() ?: return null
+    val restaurantMenuId = line.restaurantMenuId.asUuidOrNull() ?: return null
+    val catalogProductId = line.catalogProductId.asUuidOrNull() ?: return null
+    return buildJsonObject {
+        put("schema_version", JsonPrimitive("dining-out-identity.v1"))
+        put("namespace", JsonPrimitive("pricetrace"))
+        put("restaurant_id", JsonPrimitive(restaurantId))
+        put("restaurant_location_id", JsonPrimitive(restaurantLocationId))
+        put("restaurant_menu_id", JsonPrimitive(restaurantMenuId))
+        put("catalog_product_id", JsonPrimitive(catalogProductId))
+    }
+}
+
+private fun String?.asUuidOrNull(): String? = this?.takeIf(String::isNotBlank)?.let { value ->
+    runCatching { UUID.fromString(value).toString() }.getOrNull()
+        ?.takeIf { it.equals(value, ignoreCase = true) }
 }

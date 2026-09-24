@@ -350,55 +350,20 @@ class FitnessCanonicalProjectionSubmitterTest {
         val identity = PriceTraceIdentity(
             receiptId = "receipt-1",
             storeId = "store-1",
-            restaurantId = "restaurant-1",
-            restaurantLocationId = "location-1",
+            restaurantId = "00000000-0000-4000-8000-000000000001",
+            restaurantLocationId = "00000000-0000-4000-8000-000000000002",
             lines = listOf(
                 PriceTraceLineIdentity(
                     sourceLineId = "line-menu",
                     receiptItemId = "line-menu",
                     productId = "product-1",
                     storeProductId = "store-product-1",
-                    catalogProductId = "catalog-1",
-                    restaurantMenuId = "menu-1",
+                    catalogProductId = "00000000-0000-4000-8000-000000000004",
+                    restaurantMenuId = "00000000-0000-4000-8000-000000000003",
                 ),
             ),
         )
-        val envelope = YeonsikOcrEnvelope(
-            mode = com.pricetrace.receiptscanner.ingestion.IngestionMode.RESTAURANT,
-            source = IngestionSource(producer = "chatgpt-project", sourceFiles = emptyList()),
-            receipt = com.pricetrace.receiptscanner.domain.ReceiptV2(
-                document = com.pricetrace.receiptscanner.domain.ReceiptDocument(
-                    id = null,
-                    localDocumentId = "receipt-document",
-                    issuedOn = "2026-09-02",
-                    issuedAt = null,
-                    currency = "KRW",
-                    status = com.pricetrace.receiptscanner.domain.ReceiptStatus.FINAL,
-                    source = com.pricetrace.receiptscanner.domain.ReceiptSource(
-                        originalDocumentId = null,
-                        sourceImages = emptyList(),
-                        transcriptionStatus = com.pricetrace.receiptscanner.domain.TranscriptionStatus.USER_VERIFIED,
-                        rawText = null,
-                    ),
-                ),
-                merchant = com.pricetrace.receiptscanner.domain.ReceiptMerchant(
-                    name = "Test Restaurant",
-                    branchName = null,
-                ),
-                lineItems = emptyList(),
-                totals = com.pricetrace.receiptscanner.domain.ReceiptV2Totals(
-                    itemsGrossAmountMinor = null,
-                    discountAmountMinor = null,
-                    taxAmountMinor = null,
-                    feeAmountMinor = null,
-                    tipAmountMinor = null,
-                    roundingAmountMinor = null,
-                    grandTotalAmountMinor = 0,
-                ),
-                payments = emptyList(),
-            ),
-            nutrition = listOf(estimate("line-menu")),
-        )
+        val envelope = receiptEnvelope(estimate("line-menu").copy(lineId = "line-menu"))
         val transport = QueueTransport(response("canonical-identity", "food-identity"))
         val result = FitnessCanonicalProjectionSubmitter(NutritionSupabaseGateway(FakeStore(signedIn()), transport))
             .submit(
@@ -418,10 +383,40 @@ class FitnessCanonicalProjectionSubmitterTest {
         assertTrue(result is ProjectionSubmission.Success)
         val body = Json.parseToJsonElement(requireNotNull(transport.requests.single().body)).jsonObject
         val sentIdentity = body["p_pricetrace_identity"]?.jsonObject
-        assertEquals("receipt-1", sentIdentity?.get("receiptId")?.jsonPrimitive?.content)
-        assertEquals("store-1", sentIdentity?.get("storeId")?.jsonPrimitive?.content)
-        assertEquals("product-1", sentIdentity?.get("lines")?.jsonArray?.single()?.jsonObject?.get("productId")?.jsonPrimitive?.content)
-        assertEquals(PriceTraceIdentityJson.encode(identity), sentIdentity)
+        assertEquals("dining-out-identity.v1", sentIdentity?.get("schema_version")?.jsonPrimitive?.content)
+        assertEquals("pricetrace", sentIdentity?.get("namespace")?.jsonPrimitive?.content)
+        assertEquals("00000000-0000-4000-8000-000000000001", sentIdentity?.get("restaurant_id")?.jsonPrimitive?.content)
+        assertEquals("00000000-0000-4000-8000-000000000002", sentIdentity?.get("restaurant_location_id")?.jsonPrimitive?.content)
+        assertEquals("00000000-0000-4000-8000-000000000003", sentIdentity?.get("restaurant_menu_id")?.jsonPrimitive?.content)
+        assertEquals("00000000-0000-4000-8000-000000000004", sentIdentity?.get("catalog_product_id")?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun incompleteRestaurantIdentityIsOmittedAndEstimateCanImportPrivately() = runTest {
+        val identity = PriceTraceIdentity(
+            receiptId = "receipt-1",
+            restaurantId = "00000000-0000-4000-8000-000000000001",
+            lines = listOf(PriceTraceLineIdentity(sourceLineId = "line-menu", receiptItemId = "line-menu")),
+        )
+        val transport = QueueTransport(response("canonical-incomplete-identity", "food-private-estimate"))
+        val result = FitnessCanonicalProjectionSubmitter(
+            NutritionSupabaseGateway(FakeStore(signedIn()), transport),
+        ).submit(
+            ProjectionRequest(
+                ingestionId = "ingestion-incomplete-identity",
+                projection = IngestionProjection.FITNESS_NUTRITION,
+                canonicalPayload = "{}",
+                resolvedIdentity = ProjectionIdentity(identity),
+                idempotencyKey = "incomplete-identity-key",
+                envelope = receiptEnvelope(estimate("line-menu").copy(lineId = "line-menu")),
+                localDocumentId = "receipt-document",
+                revisionSeq = 1,
+            ),
+        )
+
+        assertTrue(result is ProjectionSubmission.Success)
+        val body = Json.parseToJsonElement(requireNotNull(transport.requests.single().body)).jsonObject
+        assertEquals(JsonNull, body["p_pricetrace_identity"])
     }
 
     private fun externalDraft() = NutritionLabelDraft(
@@ -438,6 +433,39 @@ class FitnessCanonicalProjectionSubmitterTest {
         nutrients = NutritionField.requiredFields.associateWith { 10.0 },
     ).asUserVerified("2026-09-19T10:00:00+09:00")
 
+    private fun receiptEnvelope(item: IngestionNutrition.RestaurantEstimate) = YeonsikOcrEnvelope(
+        mode = com.pricetrace.receiptscanner.ingestion.IngestionMode.RESTAURANT,
+        source = IngestionSource(producer = "chatgpt-project", sourceFiles = emptyList()),
+        receipt = com.pricetrace.receiptscanner.domain.ReceiptV2(
+            document = com.pricetrace.receiptscanner.domain.ReceiptDocument(
+                id = null,
+                localDocumentId = "receipt-document",
+                issuedOn = "2026-09-02",
+                issuedAt = null,
+                currency = "KRW",
+                status = com.pricetrace.receiptscanner.domain.ReceiptStatus.FINAL,
+                source = com.pricetrace.receiptscanner.domain.ReceiptSource(
+                    originalDocumentId = null,
+                    sourceImages = emptyList(),
+                    transcriptionStatus = com.pricetrace.receiptscanner.domain.TranscriptionStatus.USER_VERIFIED,
+                    rawText = null,
+                ),
+            ),
+            merchant = com.pricetrace.receiptscanner.domain.ReceiptMerchant(name = "Test Restaurant", branchName = null),
+            lineItems = emptyList(),
+            totals = com.pricetrace.receiptscanner.domain.ReceiptV2Totals(
+                itemsGrossAmountMinor = null,
+                discountAmountMinor = null,
+                taxAmountMinor = null,
+                feeAmountMinor = null,
+                tipAmountMinor = null,
+                roundingAmountMinor = null,
+                grandTotalAmountMinor = 0,
+            ),
+            payments = emptyList(),
+        ),
+        nutrition = listOf(item),
+    )
     private fun estimate(clientKey: String): IngestionNutrition.RestaurantEstimate {
         val provenance = NutritionField.requiredFields.associateWith { field ->
             NutritionNutrientProvenance(
