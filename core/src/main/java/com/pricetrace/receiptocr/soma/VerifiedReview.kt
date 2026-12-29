@@ -68,6 +68,12 @@ class VerifiedReview private constructor(
             if (session.canonicalFingerprint != current) return null
             return create("document", session.importFingerprint, session.verifiedAt) {
                 envelope.receipt?.let { receiptFacts(it) }
+                if (envelope.receipt == null && envelope.purchaseRecords.isEmpty()) {
+                    label("merchant", envelope.merchantCandidate?.name)
+                }
+                if (envelope.nutrition.none { it is IngestionNutrition.ProductLabel }) {
+                    label("productName", envelope.productCandidates.singleOrNull()?.productName)
+                }
                 envelope.purchaseRecords.singleOrNull()?.let { order ->
                     label("merchant", order.seller)
                     label("issuedOn", order.paidOn ?: order.orderedOn)

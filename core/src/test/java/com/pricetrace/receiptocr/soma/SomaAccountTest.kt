@@ -119,6 +119,38 @@ class SomaAccountTest {
         assertNull(vault.read())
     }
 
+    @Test fun guestReviewReturnsToPreviewAndStillRequiresExplicitSave() = runTest {
+        val account = controller()
+        advanceUntilIdle()
+        account.close()
+        val review = requireNotNull(VerifiedReviewTest.nutrition())
+        account.review(review)
+        assertEquals(AccountPage.LOGIN, account.state.value.page)
+        assertNull(account.state.value.draft)
+        account.authenticate("first-owner", password)
+        advanceUntilIdle()
+        assertEquals(AccountPage.SAVE, account.state.value.page)
+        assertEquals(review.preview, account.state.value.draft)
+        assertEquals(listOf(Endpoint.SIGN_IN), calls)
+        account.confirmSave()
+        advanceUntilIdle()
+        assertEquals(listOf(Endpoint.SIGN_IN, Endpoint.SAVE), calls)
+    }
+
+    @Test fun closingGuestLoginDiscardsHeldReview() = runTest {
+        val account = controller()
+        advanceUntilIdle()
+        account.close()
+        account.review(requireNotNull(VerifiedReviewTest.nutrition()))
+        account.close()
+        account.open()
+        account.authenticate("second-owner", password)
+        advanceUntilIdle()
+        assertEquals(AccountPage.WORKSPACE, account.state.value.page)
+        assertNull(account.state.value.draft)
+        assertEquals(listOf(Endpoint.SIGN_IN), calls)
+    }
+
     @Test fun loginRestoreExplicitSaveAndLogoutProtectAnotherAccount() = runTest {
         val firstWindow = controller()
         advanceUntilIdle()

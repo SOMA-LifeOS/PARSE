@@ -252,7 +252,9 @@ class SomaAccount internal constructor(
             saveSession(api.login(login, password, invite, optional, proof, code))
         }) { active ->
             session = active
+            val awaitingPreview = pending
             switch(AccountPage.WORKSPACE)
+            awaitingPreview?.let(::review)
         }
     }
 
@@ -288,7 +290,14 @@ class SomaAccount internal constructor(
 
     fun review(candidate: VerifiedReview) {
         if (ui.busy || ui.page != AccountPage.WORKSPACE) return
-        val active = session ?: return open()
+        val active = session
+        if (active == null) {
+            open()
+            // Only a successful sign-in from this sheet may resume this preview.
+            // Switching screens discards it, and saving always takes another explicit action.
+            if (ui.page == AccountPage.LOGIN) pending = candidate
+            return
+        }
         if (!now().isBefore(active.member.expires)) return expire()
         switch(AccountPage.SAVE)
         pending = candidate
