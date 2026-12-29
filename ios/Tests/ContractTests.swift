@@ -120,6 +120,7 @@ struct ContractTests {
         try draft.approve()
         try shelf.replace(draft)
         let first = try Preview(record: draft, shelf: shelf, session: member)
+        check(try !draft.exportText().contains("EDIT_NEVER_SEND"))
         rejects { _ = try Preview(record: draft, shelf: shelf, session: b) }
         try draft.approve()
         let retry = try Preview(record: draft, shelf: shelf, session: member)

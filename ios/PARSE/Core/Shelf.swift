@@ -19,7 +19,7 @@ struct Approval: Codable, Equatable {
     let corrected: String
 }
 
-struct ReviewDocument: Identifiable, Codable, Equatable {
+struct ReviewDocument: Identifiable, Codable, Hashable {
     let id: UUID
     let originals: [Evidence]
     let created: Date
@@ -27,6 +27,8 @@ struct ReviewDocument: Identifiable, Codable, Equatable {
     var corrected = ""
     var fields = ReviewFields()
     var approvals: [Approval] = []
+
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
 
     var title: String {
         let name = fields.kind == .nutrition ? fields.productName : fields.merchant
@@ -65,8 +67,7 @@ struct ReviewDocument: Identifiable, Codable, Equatable {
     func exportText() throws -> String {
         guard let approved = approval else { throw Notice("검수를 확정한 뒤 결과를 내보낼 수 있습니다.") }
         let summary = try approved.fields.summary()
-        var lines = [fields.kind.label, "검수 시각  " + approved.eventTime] + summary.details
-        if !corrected.trimmed.isEmpty { lines += ["", "검수한 내용", corrected] }
+        let lines = [fields.kind.label, "검수 시각  " + approved.eventTime] + summary.details
         return lines.joined(separator: "\n")
     }
 }
