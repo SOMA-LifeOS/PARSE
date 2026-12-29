@@ -66,6 +66,7 @@ import androidx.compose.material3.Card as MaterialCard
 import androidx.compose.material3.OutlinedButton as MaterialOutlinedButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.imePadding
@@ -207,7 +208,6 @@ fun ReceiptOcrContent(
     onCanonicalJsonProjectionSelected: (IngestionProjection, Boolean) -> Unit = { _, _ -> },
     onCanonicalJsonSubmit: () -> Unit = {},
     onCanonicalJsonRetry: () -> Unit = {},
-    onCanonicalBundleArchiveRetry: () -> Unit = {},
     onCanonicalBundleRevisionRetry: () -> Unit = {},
     onCanonicalReviewMerchantNameChanged: (String) -> Unit = {},
     onCanonicalReviewFieldChanged: ((String, String?) -> Unit)? = null,
@@ -360,15 +360,18 @@ fun ReceiptOcrContent(
     }
     var reviewSource by remember(uiState.currentDocumentId, canonicalJsonValidatorState.ingestionId) { mutableStateOf(ReviewSourceSelection()) }
     var sourceOpen by rememberSaveable(uiState.currentDocumentId, canonicalJsonValidatorState.ingestionId) { mutableStateOf(false) }
-    val bundleFiles = if (uiState.screen == AppScreen.CANONICAL_JSON_VALIDATOR) canonicalJsonValidatorState.bundle?.evidencePaths.orEmpty() else emptyMap()
-    if (sourceOpen) ReviewSourceDialog(pages, resolvePageFile, bundleFiles, reviewSource, { sourceOpen = false })
+    val document = canonicalJsonValidatorState.takeIf { uiState.screen == AppScreen.CANONICAL_JSON_VALIDATOR }
+    val bundleFiles = document?.bundle?.evidencePaths.orEmpty()
+    val originalText = document?.envelope?.source?.userText?.takeIf(String::isNotBlank)
+    val reviewPages = if (document == null) pages else emptyList()
+    if (sourceOpen) ReviewSourceDialog(reviewPages, resolvePageFile, bundleFiles, reviewSource, { sourceOpen = false }, originalText)
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) { innerPadding ->
         Column(Modifier.fillMaxSize().padding(innerPadding).imePadding()) {
             if (uiState.screen in reviewWorkspaceScreens) ReviewWorkspaceBar(
-                uiState, reviewSource, pages.isNotEmpty() || bundleFiles.isNotEmpty(), { sourceOpen = true },
+                uiState, reviewSource, reviewPages.isNotEmpty() || bundleFiles.isNotEmpty() || originalText != null, { sourceOpen = true },
                 onShowFields, onShowItems, onShowReconciliation,
                 { onShowOnlyAttentionItemsChanged(true); onShowItems() },
             )
@@ -448,14 +451,6 @@ fun ReceiptOcrContent(
                 ReviewEntry(VerifiedReview.receipt(uiState.receipt, uiState.reviewedAt),
                     Modifier.fillMaxWidth().padding(horizontal = 20.dp))
             }
-            if (uiState.screen == AppScreen.CANONICAL_JSON_VALIDATOR) {
-                val checked = canonicalJsonValidatorState
-                val candidate = remember(checked.session, checked.envelope, checked.busy, checked.reviewFieldErrors) {
-                    VerifiedReview.document(checked.session, checked.envelope,
-                        hasPendingChanges = checked.busy || checked.reviewFieldErrors.isNotEmpty())
-                }
-                ReviewEntry(candidate, Modifier.fillMaxWidth().padding(horizontal = 20.dp))
-            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (uiState.screen) {
                 AppScreen.SESSION_LIST -> SessionListScreen(
@@ -497,7 +492,6 @@ fun ReceiptOcrContent(
                     onProjectionSelected = onCanonicalJsonProjectionSelected,
                     onSubmit = onCanonicalJsonSubmit,
                     onRetry = onCanonicalJsonRetry,
-                    onArchiveRetry = onCanonicalBundleArchiveRetry,
                     onRevisionRetry = onCanonicalBundleRevisionRetry,
                     onReviewMerchantNameChanged = onCanonicalReviewMerchantNameChanged,
                     onReviewFieldChanged = onCanonicalReviewFieldChanged,
@@ -872,7 +866,7 @@ private fun MessageCard(message: String, onDismiss: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                message,
+                reviewFeedback(message),
                 modifier = Modifier.weight(1f).padding(vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
@@ -901,11 +895,7 @@ private fun ImportPreviewScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("입력 정보", style = MaterialTheme.typography.titleMedium)
-                    Text("Input origin · External JSON")
-                    Text("Schema · ${result.externalSchemaLabel()}")
-                    Text("Workflow · ${result.workflowType.wireValue}")
-                    Text("Upstream document ID · ${result.upstreamDocumentId}")
-                    Text("Fingerprint · ${result.importFingerprint.take(12)}…")
+                    Text("가져온 문서")
                     Text("원본 이미지 · 아직 없음", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -915,7 +905,7 @@ private fun ImportPreviewScreen(
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     when (val draft = result.draft) {
                         is com.pricetrace.receiptscanner.importer.CanonicalDraft.Receipt -> {
-                            Text("Receipt", style = MaterialTheme.typography.titleMedium)
+                            Text("영수증", style = MaterialTheme.typography.titleMedium)
                             Text("판매처 · ${draft.value.merchant.name ?: "미확인"}")
                             Text("날짜 · ${draft.value.document.issuedOn ?: "미확인"}")
                             Text("합계 · ${draft.value.totals.grandTotalAmountMinor?.let { String.format(Locale.KOREA, "%,d원", it) } ?: "미확인"}")
@@ -937,15 +927,7 @@ private fun ImportPreviewScreen(
                             }
                         }
                         is com.pricetrace.receiptscanner.importer.CanonicalDraft.Envelope -> {
-                            Text("Integrated ingestion", style = MaterialTheme.typography.titleMedium)
-                            Text("모드 · ${draft.value.mode.wireValue}")
-                            Text(
-                                "PriceTrace · ${if (
-                                    draft.value.receipt != null ||
-                                    draft.value.merchantCandidate != null ||
-                                    draft.value.productCandidates.isNotEmpty()
-                                ) "활성" else "비활성"}",
-                            )
+                            Text("통합 문서", style = MaterialTheme.typography.titleMedium)
                             if (draft.value.productCandidates.isNotEmpty()) {
                                 Text("상품 후보 · ${draft.value.productCandidates.size}개")
                             }
@@ -992,7 +974,6 @@ private fun CanonicalJsonValidatorScreen(
     onProjectionSelected: (IngestionProjection, Boolean) -> Unit,
     onSubmit: () -> Unit,
     onRetry: () -> Unit,
-    onArchiveRetry: () -> Unit,
     onRevisionRetry: () -> Unit,
     onReviewMerchantNameChanged: (String) -> Unit,
     onReviewFieldChanged: ((String, String?) -> Unit)?,
@@ -1007,16 +988,18 @@ private fun CanonicalJsonValidatorScreen(
     onReviewRedo: () -> Unit,
 ) {
     var pendingProductPaths by remember(state.ingestionId) { mutableStateOf(emptySet<String>()) }
-    var technicalOpen by rememberSaveable { mutableStateOf(false) }
     var reviewTab by remember { mutableStateOf(ReviewTab.STRUCTURED) }
     val plan = state.plan
     val eligible = state.envelope?.let(CanonicalProjectionPlanner::deliveryProjections).orEmpty().sortedBy(IngestionProjection::wireValue)
     val disabled = plan?.disabled.orEmpty().sortedBy(IngestionProjection::wireValue)
     val bundleActive = state.bundle != null || state.bundleValidationStatus != null
-    val revisionReady = pendingProductPaths.isEmpty() && state.envelope?.let(LinkedProductReview::hasConflicts) != true && state.reviewFieldErrors.isEmpty() && (state.bundle?.let { bundle ->
-        bundle.pendingRevision == null &&
-            (state.reviewEdits.isEmpty() || bundle.revisionArchiveStatus == AndroidCanonicalRevisionArchiveStatus.ARCHIVED)
-    } ?: true)
+    val revisionReady = pendingProductPaths.isEmpty() && state.envelope?.let(LinkedProductReview::hasConflicts) != true &&
+        state.reviewFieldErrors.isEmpty() && state.bundle?.needsLocalRevision != true
+    val summary = remember(state.session, state.envelope, revisionReady, state.busy, state.error, state.bundleValidationStatus) {
+        VerifiedReview.document(state.session, state.envelope,
+            hasPendingChanges = !revisionReady || state.busy || state.error != null ||
+                state.bundleValidationStatus == AndroidBundleValidationStatus.INVALID)
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("canonical_json_validator"),
         contentPadding = PaddingValues(20.dp),
@@ -1025,18 +1008,20 @@ private fun CanonicalJsonValidatorScreen(
         item {
             ScreenHeader(
                 if (bundleActive) "검수 자료" else "고급 · JSON 검증기",
-                "원본과 값을 확인하고 검수를 확정한 뒤, 보낼 곳을 선택하세요.",
+                if (bundleActive) "원본은 이 기기에 남습니다. 검수를 확정한 뒤 요약만 SOMA에 보관할 수 있습니다."
+                else "원본과 값을 확인하고 검수를 확정한 뒤, 보낼 곳을 선택하세요.",
                 onBack,
             )
         }
         item {
             CanonicalBundleBatchCard(
                 state = batchState,
+                selectedId = state.ingestionId,
                 onItemSelected = onBatchItemSelected,
                 onItemRetry = onBatchItemRetry,
             )
         }
-        item {
+        if (!bundleActive) item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("검수 기준", style = MaterialTheme.typography.titleMedium)
@@ -1049,13 +1034,11 @@ private fun CanonicalJsonValidatorScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (state.bundle == null) {
-                            MaterialOutlinedButton(
-                                onClick = { onBasisChanged(VerificationBasis.MANUAL_CANONICAL_REVIEW) },
-                                enabled = !state.busy,
-                                modifier = Modifier.weight(1f),
-                            ) { Text("원본 없이 확인") }
-                        }
+                        MaterialOutlinedButton(
+                            onClick = { onBasisChanged(VerificationBasis.MANUAL_CANONICAL_REVIEW) },
+                            enabled = !state.busy,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("원본 없이 확인") }
                         MaterialOutlinedButton(
                             onClick = { onBasisChanged(VerificationBasis.SOURCE_EVIDENCE) },
                             enabled = !state.busy,
@@ -1066,50 +1049,32 @@ private fun CanonicalJsonValidatorScreen(
             }
         }
         val bundle = state.bundle
-        if (bundle != null || state.bundleValidationStatus == AndroidBundleValidationStatus.INVALID) {
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("자료 보관", style = MaterialTheme.typography.titleMedium)
-                        Text(archiveDisplay(state.bundleValidationStatus?.name ?: bundle!!.validationStatus.name))
-                        if (bundle != null) {
-                            if (!bundle.verificationEventRecorded && state.session != null && state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint)
-                                Text("검수 기록 저장 미완료 · 검수 확정을 다시 시도하세요.", color = MaterialTheme.colorScheme.error)
-                            Text("원본 · ${archiveDisplay(bundle.archiveStatus.name)}")
-                            bundle.archiveError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                            if (state.reviewEdits.isNotEmpty() || bundle.pendingRevision != null) {
-                                Text("수정본 · ${archiveDisplay(bundle.revisionArchiveStatus.name)}")
-                                bundle.revisionArchiveError?.let {
-                                    Text(it, color = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                        }
-                        if (bundle?.archiveStatus == AndroidEvidenceArchiveStatus.FAILED) {
-                            MaterialOutlinedButton(
-                                onClick = onArchiveRetry,
-                                enabled = !state.busy,
-                                modifier = Modifier.fillMaxWidth().testTag("canonical_bundle_archive_retry"),
-                            ) { Text("원본 보관 다시 시도") }
-                        }
-                        if (bundle?.pendingRevision != null ||
-                            bundle?.revisionArchiveStatus == AndroidCanonicalRevisionArchiveStatus.FAILED
-                        ) {
-                            MaterialOutlinedButton(
-                                onClick = onRevisionRetry,
-                                enabled = !state.busy,
-                                modifier = Modifier.fillMaxWidth().testTag("canonical_revision_archive_retry"),
-                            ) { Text("수정본 보관 다시 시도") }
-                        }
-                    }
+        if (bundle != null) item {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(bundle.sourceName.reviewSourceName(), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    when {
+                        bundle.needsLocalRevision -> "이전에 보관하지 못한 수정본이 있습니다. 수정본을 열고 내용을 확인하세요."
+                        summary != null -> "기기에서 검수를 확정했습니다."
+                        else -> "내용을 원본과 대조한 뒤 아래에서 검수를 확정하세요."
+                    },
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (bundle.needsLocalRevision) {
+                    MaterialOutlinedButton(
+                        onClick = onRevisionRetry,
+                        enabled = !state.busy,
+                        modifier = Modifier.fillMaxWidth().testTag("canonical_revision_archive_retry"),
+                    ) { Text("이전 수정본 열기") }
                 }
             }
         }
         val ownerMetadata = state.session?.projections?.singleOrNull { it.projection == IngestionProjection.PRICETRACE_PRICE_OBSERVATION }?.metadataJson
-        item("saved-identity-connections") {
+        if (!bundleActive) item("saved-identity-connections") {
             SavedIdentityConnectionsPanel(state.session,!state.busy && revisionReady && state.session?.verifiedCanonicalFingerprint != null &&
                 state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint,onSavedIdentityCommand)
         }
-        state.envelope?.let { envelope ->
+        if (!bundleActive) state.envelope?.let { envelope ->
             com.pricetrace.receiptscanner.ingestion.PurchaseIdentityReview.cards(envelope,ownerMetadata).forEach { card ->
                 item("identity:${card.command.purchaseRecordClientKey}:${card.command.lineKey}:${card.command.entity}") {
                     PurchaseIdentityCard(card,card.sourceSaved && !state.busy && revisionReady && state.session?.verifiedCanonicalFingerprint != null &&
@@ -1117,11 +1082,11 @@ private fun CanonicalJsonValidatorScreen(
                 }
             }
         }
-        item { TextButton(onClick = { technicalOpen = !technicalOpen }, modifier = Modifier.testTag("canonical_advanced_details")) { Text(if (technicalOpen) "고급 정보 닫기" else "고급 정보") } }
-        if (technicalOpen || !bundleActive) item { ReviewTabs(selected = reviewTab, onSelected = { reviewTab = it }) }
-        if (reviewTab == ReviewTab.STRUCTURED || bundleActive && !technicalOpen) {
-            item {
+        if (!bundleActive) item { ReviewTabs(selected = reviewTab, onSelected = { reviewTab = it }) }
+        if (reviewTab == ReviewTab.STRUCTURED || bundleActive) {
+            item("document-${state.ingestionId}") {
                 AppReviewTable(
+                    localReview = bundleActive,
                     envelope = state.envelope,
                     session = state.session,
                     evidence = state.evidence,
@@ -1129,7 +1094,7 @@ private fun CanonicalJsonValidatorScreen(
                     reviewEdits = state.reviewEdits,
                     fieldErrors = state.reviewFieldErrors,
                     onReviewMerchantNameChanged = onReviewMerchantNameChanged,
-                   onReviewFieldChanged = onReviewFieldChanged,
+                    onReviewFieldChanged = onReviewFieldChanged,
                     onResolveProductFact = onResolveProductFact,
                     onPendingProductFactChanged = { path, pending -> pendingProductPaths = if (pending) pendingProductPaths + path else pendingProductPaths - path },
                     onPurchaseOptionsChanged = onPurchaseOptionsChanged,
@@ -1150,13 +1115,16 @@ private fun CanonicalJsonValidatorScreen(
                     onValueChange = onJsonChanged,
                     enabled = !state.busy && !bundleActive,
                     readOnly = bundleActive,
-                    label = { Text(if (bundleActive) "Bundle canonical JSON (읽기 전용)" else "JSON") },
+                    label = { Text("JSON") },
                     minLines = 12,
                     maxLines = 24,
                     modifier = Modifier.fillMaxWidth().testTag("canonical_json_input"),
                     textStyle = androidx.compose.ui.text.TextStyle(fontFamily = FontFamily.Monospace),
                 )
             }
+        }
+        if (pendingProductPaths.isNotEmpty()) item {
+            Text("입력한 값을 적용하거나 원래 값으로 되돌려 주세요.", color = MaterialTheme.colorScheme.primary)
         }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1165,37 +1133,25 @@ private fun CanonicalJsonValidatorScreen(
                     enabled = !state.busy && !bundleActive && state.rawJson.isNotBlank(),
                     modifier = Modifier.weight(1f).testTag("canonical_json_parse_button"),
                 ) { Text("파싱·저장") }
-                MaterialButton(
-                    onClick = onConfirm,
-                    enabled = !state.busy && state.envelope != null && state.session != null &&
-                        state.bundleValidationStatus != AndroidBundleValidationStatus.INVALID &&
-                        (state.bundle == null || state.bundle.archiveStatus == AndroidEvidenceArchiveStatus.ARCHIVED) &&
-                        revisionReady,
-                    modifier = Modifier.weight(1f).testTag("canonical_json_confirm_button"),
-                ) { Text("검수 확정") }
-            }
-        }
-        state.error?.let { error ->
-            item { Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("canonical_json_error")) }
-        }
-        state.notice?.let { notice ->
-            item { Text(notice, color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("canonical_json_notice")) }
-        }
-        if (technicalOpen && state.envelope != null) {
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Text("검수 대상", style = MaterialTheme.typography.titleMedium)
-                        Text("schema · ${state.envelope.schemaVersion}")
-                        Text("mode · ${state.envelope.mode.wireValue}")
-                        Text("receipt · ${if (state.envelope.receipt != null) "있음" else "없음"}")
-                        Text("standalone price · ${state.envelope.priceObservations.size}개")
-                        Text("nutrition · ${state.envelope.nutrition.size}개")
-                    }
+                if (summary != null) {
+                    ReviewEntry(summary, Modifier.weight(1f))
+                } else {
+                    MaterialButton(
+                        onClick = onConfirm,
+                        enabled = !state.busy && state.envelope != null && state.session != null &&
+                            state.bundleValidationStatus != AndroidBundleValidationStatus.INVALID && revisionReady,
+                        modifier = Modifier.weight(1f).testTag("canonical_json_confirm_button"),
+                    ) { Text("검수 확정") }
                 }
             }
         }
-        if (plan != null) {
+        state.error?.let { error ->
+            item { Text(reviewFeedback(error), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("canonical_json_error")) }
+        }
+        state.notice?.let { notice ->
+            item { Text(reviewFeedback(notice), color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("canonical_json_notice")) }
+        }
+        if (!bundleActive && plan != null) {
             item {
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1235,7 +1191,7 @@ private fun CanonicalJsonValidatorScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     state.session?.projections?.filter { it.projection in eligible }?.groupBy { it.projection.destination() }?.forEach { (destination, results) ->
                         Text("${destination.label} · ${if (results.all { it.status == ProjectionStatus.UPLOADED }) "전송 완료" else "전송 확인 필요"}")
-                        results.mapNotNull { it.lastError }.distinct().forEach { Text(it, color = MaterialTheme.colorScheme.error) }
+                        results.mapNotNull { it.lastError }.map(::reviewFeedback).distinct().forEach { Text(it, color = MaterialTheme.colorScheme.error) }
                     }
                     Text("이미 전송한 대상은 유지됩니다. 실패한 대상을 선택해 다시 보낼 수 있습니다.", style = MaterialTheme.typography.bodySmall)
                 }
@@ -1245,9 +1201,7 @@ private fun CanonicalJsonValidatorScreen(
                     MaterialButton(
                         onClick = onSubmit,
                         enabled = !state.busy && state.session != null && state.selectedProjections.isNotEmpty() &&
-                            state.bundleValidationStatus != AndroidBundleValidationStatus.INVALID &&
                             state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint &&
-                            (state.bundle == null || state.bundle.verificationEventRecorded) &&
                             revisionReady,
                         modifier = Modifier.weight(1f).testTag("canonical_json_submit_button"),
                     ) { Text("선택한 곳에 보내기") }
@@ -1255,26 +1209,9 @@ private fun CanonicalJsonValidatorScreen(
                         onClick = onRetry,
                         enabled = !state.busy && state.session != null && state.selectedProjections.isNotEmpty() &&
                             state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint &&
-                            (state.bundle == null || state.bundle.verificationEventRecorded) &&
                             revisionReady,
                         modifier = Modifier.weight(1f).testTag("canonical_json_retry_button"),
                     ) { Text("선택한 실패 항목 다시 보내기") }
-                }
-            }
-        }
-        if (technicalOpen && state.canonicalJson.isNotBlank()) {
-            item {
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("canonical 결과", style = MaterialTheme.typography.titleMedium)
-                        SelectionContainer {
-                            Text(
-                                state.canonicalJson,
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1284,6 +1221,7 @@ private fun CanonicalJsonValidatorScreen(
 @Composable
 private fun CanonicalBundleBatchCard(
     state: AndroidBundleBatchState,
+    selectedId: String?,
     onItemSelected: (String) -> Unit,
     onItemRetry: (String) -> Unit,
 ) {
@@ -1293,59 +1231,41 @@ private fun CanonicalBundleBatchCard(
         modifier = Modifier.fillMaxWidth().testTag("canonical_bundle_batch"),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("검수 자료 가져오기", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "전체 ${summary.total} · 대기 ${summary.queued} · 검수 필요 ${summary.reviewRequired} · " +
-                    "완료 ${summary.completed} · 실패 ${summary.failed} · 중복 ${summary.duplicate}",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("기기에 보관된 자료 ${summary.total}건", style = MaterialTheme.typography.titleMedium)
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            state.items.forEach { item ->
-                val itemModifier = if (item.ingestionId != null) {
-                    Modifier.clickable { onItemSelected(item.itemId) }
-                } else {
-                    Modifier
-                }
-                Column(
+            state.items.forEachIndexed { index, item ->
+                val selected = selectedId != null && selectedId == item.ingestionId && item.duplicateOfIngestionId == null
+                val retryable = item.status == AndroidBundleBatchItemStatus.FAILED && item.sourceUri != null
+                Row(
                     modifier = Modifier.fillMaxWidth()
-                        .then(itemModifier)
+                        .clickable(enabled = !state.busy && (item.ingestionId != null || retryable)) {
+                            if (retryable) onItemRetry(item.itemId) else onItemSelected(item.itemId)
+                        }
                         .testTag("canonical_bundle_batch_item_${item.itemId}")
-                        .padding(vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                        .heightIn(min = 56.dp)
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(item.sourceName, modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-                        Text(androidBundleBatchStatusLabel(item.status))
-                    }
-                    item.sourceUri?.let { Text("source · $it", style = MaterialTheme.typography.bodySmall) }
-                    item.ingestionId?.let { Text("ingestion · $it", style = MaterialTheme.typography.bodySmall) }
-                    item.schema?.let { Text("schema · $it", style = MaterialTheme.typography.bodySmall) }
-                    item.mode?.let { Text("mode · $it", style = MaterialTheme.typography.bodySmall) }
-                    item.merchantOrPlatform?.let { Text("merchant/platform · $it", style = MaterialTheme.typography.bodySmall) }
-                    if (item.projectionSummary.isNotEmpty()) {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            "projection · " + item.projectionSummary.joinToString { projection ->
-                                "${projection.projection.wireValue}:${projection.status.name}"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
+                            item.merchantOrPlatform?.takeIf { it.isNotBlank() }?.reviewSourceName()
+                                ?: item.sourceName.reviewSourceName("검수 자료 ${index + 1}"),
+                            fontWeight = FontWeight.SemiBold,
                         )
+                        val label = when {
+                            retryable -> "파일을 열 수 없습니다. 눌러서 다시 시도하세요."
+                            item.status == AndroidBundleBatchItemStatus.FAILED -> "원본을 다시 가져와 주세요."
+                            else -> androidBundleBatchStatusLabel(item.status)
+                        }
+                        Text(label, style = MaterialTheme.typography.bodySmall,
+                            color = if (item.status == AndroidBundleBatchItemStatus.FAILED)
+                                MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    item.duplicateOfIngestionId?.let {
-                        Text("duplicate of · $it", style = MaterialTheme.typography.bodySmall)
-                    }
-                    item.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    if (item.status == AndroidBundleBatchItemStatus.FAILED) {
-                        MaterialOutlinedButton(
-                            onClick = { onItemRetry(item.itemId) },
-                            enabled = !state.busy,
-                            modifier = Modifier.fillMaxWidth()
-                                .testTag("canonical_bundle_batch_retry_${item.itemId}"),
-                        ) { Text("이 항목 재시도") }
-                    }
+                    if (item.ingestionId != null) Text(
+                        if (selected) "선택됨" else "검수 열기",
+                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
+                    )
                 }
             }
         }
@@ -1357,7 +1277,7 @@ private fun androidBundleBatchStatusLabel(status: AndroidBundleBatchItemStatus):
     AndroidBundleBatchItemStatus.IMPORTING -> "가져오는 중"
     AndroidBundleBatchItemStatus.ARCHIVING -> "보관 중"
     AndroidBundleBatchItemStatus.REVIEW_REQUIRED -> "검수 필요"
-    AndroidBundleBatchItemStatus.READY_TO_SUBMIT -> "전송 가능"
+    AndroidBundleBatchItemStatus.READY_TO_SUBMIT -> "검수 확정"
     AndroidBundleBatchItemStatus.SUBMITTING -> "전송 중"
     AndroidBundleBatchItemStatus.COMPLETED -> "완료"
     AndroidBundleBatchItemStatus.FAILED -> "실패"
@@ -1378,6 +1298,7 @@ private fun ReviewTabs(selected: ReviewTab, onSelected: (ReviewTab) -> Unit) {
 
 @Composable
 private fun AppReviewTable(
+    localReview: Boolean,
     envelope: com.pricetrace.receiptscanner.ingestion.YeonsikOcrEnvelope?,
     session: com.pricetrace.receiptscanner.ingestion.IngestionSession?,
     evidence: List<LocalEvidence>,
@@ -1425,7 +1346,14 @@ private fun AppReviewTable(
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("인식한 값 · 보낼 내용", style = MaterialTheme.typography.titleMedium)
+        if (localReview) {
+            val prices = envelope.priceObservations
+            prices.forEachIndexed { index, observation ->
+                val item = observation.itemName?.takeIf(String::isNotBlank) ?: "가격 기록 ${index + 1}"
+                val amount = observation.netAmountMinor?.let { "$it ${observation.currency.orEmpty()}" } ?: "가격 미확인"
+                Text("$item · $amount")
+            }
+        }
         if (CanonicalFieldRegistry.fields(envelope).isNotEmpty()) {
             CanonicalTypedReviewEditor(
                 envelope = envelope,
@@ -1440,6 +1368,7 @@ private fun AppReviewTable(
                 onRedo = onReviewRedo,
             )
         }
+        if (localReview) return@Column
         if (model.rows.isEmpty()) Text("표시할 인식 정보가 없습니다.")
         else {
             var detailsOpen by rememberSaveable { mutableStateOf(false) }
@@ -1465,6 +1394,11 @@ private fun CanonicalTypedReviewEditor(
     val facts = LinkedProductReview.facts(envelope)
     val identityPaths = facts.flatMap { it.sources }.map { it.path }.toSet()
     val fields = LinkedProductReview.displayFields(envelope).filterNot { it.path in identityPaths }
+        .mapNotNull { it.forReview(envelope) }
+    var showEmpty by rememberSaveable { mutableStateOf(false) }
+    val menuLabels = envelope.receipt?.lineItems.orEmpty().mapIndexed { index, line ->
+        line.id to ("항목 ${index + 1}" + line.description?.let { " · $it" }.orEmpty())
+    }.toMap()
     Column(Modifier.fillMaxWidth().testTag("canonical_typed_review_editor")) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1475,7 +1409,7 @@ private fun CanonicalTypedReviewEditor(
                 }
             }
             Text(
-                "수정 가능한 값만 표시합니다. 원본과 식별 정보는 읽기 전용입니다.",
+                "내용이 다르면 수정한 뒤 적용을 눌러 주세요. 원본은 그대로 보관됩니다.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -1484,11 +1418,22 @@ private fun CanonicalTypedReviewEditor(
                     busy, fieldErrors, onFieldChanged, onResolveProductFact, onPendingProductFactChanged)
             }
             if (onPurchaseOptionsChanged != null) {
-                CanonicalPurchaseOptionEditor(envelope, edits, fieldErrors, busy, onFieldChanged, onPurchaseOptionsChanged)
+                CanonicalPurchaseOptionEditor(envelope, edits, fieldErrors, busy, onFieldChanged, onPurchaseOptionsChanged,
+                    onPendingProductFactChanged)
             }
-            fields.filterNot { onPurchaseOptionsChanged != null && ".option_items[" in it.path }.forEach { field ->
+            if (fields.any { it.nullable && it.value.isNullOrBlank() }) {
+                TextButton(onClick = { showEmpty = !showEmpty }) {
+                    Text(if (showEmpty) "빈 선택 항목 접기" else "빈 선택 항목 더 보기")
+                }
+            }
+            fields.filterNot { onPurchaseOptionsChanged != null && ".option_items[" in it.path }
+                .filter { showEmpty || !it.nullable || !it.value.isNullOrBlank() || it.path in fieldErrors ||
+                    CanonicalFieldRegistry.isModified(it, edits) }
+                .forEach { field ->
                 CanonicalTypedReviewField(
                     field = field,
+                    options = if (field.path.endsWith(".applies_to_line_id")) menuLabels else emptyMap(),
+                    onPendingChanged = onPendingProductFactChanged,
                     modified = CanonicalFieldRegistry.isModified(field, edits),
                     initialValue = edits.firstOrNull { it.fieldPath == field.path }?.previousValue,
                     error = fieldErrors[field.path],
@@ -1505,10 +1450,20 @@ internal fun CanonicalTypedReviewField(
     modified: Boolean,
     initialValue: String?,
     error: String?,
+    options: Map<String, String> = emptyMap(),
+    onPendingChanged: (String, Boolean) -> Unit,
     onApply: (String?) -> Unit,
 ) {
     val sourceAction = LocalReviewSource.current
     var draft by rememberSaveable(field.path, field.value) { mutableStateOf(field.value.orEmpty()) }
+    LaunchedEffect(field.path, field.value, draft) {
+        onPendingChanged(field.path, draft != field.value.orEmpty())
+    }
+    fun valueLabel(value: String): String = when {
+        options.isNotEmpty() -> options[value] ?: "연결할 메뉴 미확인"
+        field.type == CanonicalFieldType.ENUM -> value.reviewOptionLabel()
+        else -> value
+    }
     val fieldTag = if (field.path == "receipt.merchant.name") {
         "canonical_review_merchant_name"
     } else {
@@ -1525,12 +1480,12 @@ internal fun CanonicalTypedReviewField(
         }
         if (modified) {
             Text(
-                "최초값: ${initialValue ?: "없음"}",
+                "처음 값 · ${initialValue?.let(::valueLabel) ?: "없음"}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        if (field.type == CanonicalFieldType.ENUM) {
+        if (field.type == CanonicalFieldType.ENUM || options.isNotEmpty()) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1539,9 +1494,9 @@ internal fun CanonicalTypedReviewField(
                     if (field.value == null) MaterialButton(onClick = { onApply(null) }) { Text("없음") }
                     else MaterialOutlinedButton(onClick = { onApply(null) }) { Text("없음") }
                 }
-                field.enumValues.forEach { option ->
-                    if (field.value == option) MaterialButton(onClick = { onApply(option) }) { Text(option) }
-                    else MaterialOutlinedButton(onClick = { onApply(option) }) { Text(option) }
+                (options.keys.ifEmpty { field.enumValues }).forEach { option ->
+                    if (field.value == option) MaterialButton(onClick = { onApply(option) }) { Text(valueLabel(option)) }
+                    else MaterialOutlinedButton(onClick = { onApply(option) }) { Text(valueLabel(option)) }
                 }
             }
         } else {
@@ -1573,7 +1528,7 @@ internal fun CanonicalTypedReviewField(
                 }
             }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        error?.let { Text(reviewFeedback(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
@@ -1614,10 +1569,10 @@ private fun CanonicalStructuredReviewEditor(
                     modifier = Modifier.align(Alignment.CenterVertically),
                 ) { Text("적용") }
             }
-            receipt.lineItems.forEach { line ->
+            receipt.lineItems.forEachIndexed { index, line ->
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("line ${line.id}", style = MaterialTheme.typography.labelMedium)
+                        Text("항목 ${index + 1}", style = MaterialTheme.typography.labelMedium)
                         var descriptionDraft by remember(line.id, line.description) {
                             mutableStateOf(line.description.orEmpty())
                         }
@@ -1634,7 +1589,7 @@ private fun CanonicalStructuredReviewEditor(
                                 modifier = Modifier.align(Alignment.CenterVertically),
                             ) { Text("적용") }
                         }
-                        Text("line type", style = MaterialTheme.typography.labelSmall)
+                        Text("항목 유형", style = MaterialTheme.typography.labelSmall)
                         Row(
                             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1654,7 +1609,7 @@ private fun CanonicalStructuredReviewEditor(
                             }
                         }
                         if (restaurant && line.type == ReceiptLineType.PRODUCT) {
-                            Text("food_service role", style = MaterialTheme.typography.labelSmall)
+                            Text("메뉴 역할", style = MaterialTheme.typography.labelSmall)
                             Row(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1744,7 +1699,7 @@ private fun ReceiptBenefitKind.canonicalDisplayName(): String = when (this) {
 private fun AppReceiptReviewTable(receipt: ReceiptV2, verified: Boolean) {
     val model = ReviewViewModel.fromReceipt(receipt, verified)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("인식한 값 · 보낼 내용", style = MaterialTheme.typography.titleMedium)
+        Text("인식한 내용", style = MaterialTheme.typography.titleMedium)
         model.rows.forEach { row -> AppReviewTableRow(row) }
     }
 }
@@ -1841,10 +1796,8 @@ private fun MerchantCandidateReviewScreen(
                     candidate.address?.takeIf(String::isNotBlank)?.let { Text("주소 · " + it) }
                     candidate.phone?.takeIf(String::isNotBlank)?.let { Text("전화 · " + it) }
                     candidate.businessRegistrationNumber?.takeIf(String::isNotBlank)?.let { Text("사업자번호 · " + it) }
-                    Text("업종 · " + candidate.businessKind.name)
+                    Text("업종 · " + candidate.businessKind.name.lowercase().reviewOptionLabel())
                     Text("근거 이미지 · " + candidate.sourceAttachmentIds.size + "개")
-                    candidate.sourceNamespace?.takeIf(String::isNotBlank)?.let { Text("source namespace · " + it) }
-                    candidate.sourceLocationCode?.takeIf(String::isNotBlank)?.let { Text("source location · " + it) }
                 }
             }
         }
@@ -1982,8 +1935,8 @@ private fun ProductCandidateReviewScreen(
             Text(
                 when {
                     signedInEmail == null -> "이전 상품 전송 세션을 사용할 수 없습니다. 검수 내용은 기기에 남습니다."
-                    submittedCandidateId != null -> "제출 완료 · $submittedCandidateId"
-                    lastError != null -> "재시도 필요 · $lastError"
+                    submittedCandidateId != null -> "제출 완료"
+                    lastError != null -> reviewFeedback(lastError)
                     allVerified -> "상품 정보 확인을 완료했습니다. 전송 버튼으로 보낼 수 있습니다."
                     else -> "검수 완료 전에는 외부 제출이 차단됩니다."
                 },
@@ -2103,16 +2056,34 @@ private fun GeminiApiSettingsCard(
     onSaveApiKey: (String) -> Unit,
     onClearApiKey: () -> Unit,
 ) {
-    var apiKeyInput by remember { mutableStateOf(BuildConfig.DEFAULT_GEMINI_API_KEY) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var apiKeyInput by remember { mutableStateOf("") }
     Card {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Gemini API 키", fontWeight = FontWeight.SemiBold)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("고급 인식 설정", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                TextButton(
+                    onClick = { expanded = !expanded; apiKeyInput = "" },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("gemini_key_settings"),
+                ) { Text(if (expanded) "접기" else "개인 키 관리") }
+            }
             Text(
                 if (provider?.isAvailable == true) {
-                    "빌드 기본 키 또는 이 기기에 저장된 키가 구성되어 있습니다. 현재 키 값은 다시 표시하지 않습니다."
+                    "Gemini 개인 키가 이 기기에 저장되어 있습니다."
                 } else {
-                    "Google AI Studio에서 발급한 API 키를 입력하세요."
+                    "Gemini 대조 꺼짐 · 개인 키 없이도 직접 검수할 수 있습니다."
                 },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (!expanded) return@Column
+            Text(
+                "Gemini 대조를 사용할 때만 Google AI Studio에서 발급한 개인 키가 필요합니다. " +
+                    "이 기기에 암호화해 저장하며 SOMA 계정에는 전송하지 않습니다.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
             OutlinedTextField(
@@ -2123,7 +2094,7 @@ private fun GeminiApiSettingsCard(
                     }
                 },
                 modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input"),
-                label = { Text("새 API 키") },
+                label = { Text("Gemini 개인 API 키") },
                 singleLine = true,
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -2148,11 +2119,6 @@ private fun GeminiApiSettingsCard(
                     Text("저장된 키 삭제")
                 }
             }
-            Text(
-                "빌드 기본 키는 APK에 포함되고, 교체 키는 Android Keystore에 저장됩니다. 직접 API를 호출하는 모바일 앱은 공개 배포용 비밀 저장소가 아닙니다.",
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }
@@ -2216,7 +2182,7 @@ internal fun SessionCard(session: ReceiptSession, onClick: () -> Unit, onDelete:
             }
             session.lastError?.let {
                 Text(
-                    "확인 필요: $it",
+                    reviewFeedback(it),
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -2445,7 +2411,7 @@ private fun ConsumptionReviewScreen(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        items(consumptions, key = { it.clientKey }) { consumption ->
+        itemsIndexed(consumptions, key = { _, row -> row.clientKey }) { recordIndex, consumption ->
             var consumedAt by remember(consumption.clientKey) {
                 mutableStateOf(consumption.consumedAt.orEmpty())
             }
@@ -2453,12 +2419,12 @@ private fun ConsumptionReviewScreen(
                 modifier = Modifier.fillMaxWidth().testTag("consumption_artifact_${consumption.clientKey}"),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("섭취 ${consumption.clientKey}", style = MaterialTheme.typography.titleMedium)
+                    Text("섭취 기록 ${recordIndex + 1}", style = MaterialTheme.typography.titleMedium)
                     Text(
                         if (consumption.status == ConsumptionVerificationStatus.USER_VERIFIED) {
-                            "USER_VERIFIED"
+                            "검수 완료"
                         } else {
-                            "UNVERIFIED"
+                            "검수 전"
                         },
                         color = if (consumption.status == ConsumptionVerificationStatus.USER_VERIFIED) {
                             MaterialTheme.colorScheme.primary
@@ -2476,7 +2442,7 @@ private fun ConsumptionReviewScreen(
                         label = { Text("섭취 시각") },
                         singleLine = true,
                     )
-                    consumption.items.forEach { item ->
+                    consumption.items.forEachIndexed { foodIndex, item ->
                         var amount by remember(consumption.clientKey, item.nutritionClientKey) {
                             mutableStateOf(formatNutritionNumber(item.amount))
                         }
@@ -2490,11 +2456,11 @@ private fun ConsumptionReviewScreen(
                             it.clientKey == item.nutritionClientKey
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("nutrition · ${item.nutritionClientKey}", fontWeight = FontWeight.SemiBold)
+                            Text("음식 ${foodIndex + 1}", fontWeight = FontWeight.SemiBold)
                             if (nutrition is IngestionNutrition.MealComponentEstimate) {
-                                Text("component_role · ${nutrition.componentRole}")
+                                Text("구성 · ${nutrition.componentRole.toString().lowercase().reviewOptionLabel()}")
                             }
-                            Text("confidence · ${item.confidence}")
+                            Text("인식 신뢰도 · ${item.confidence}")
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = amount,
@@ -2530,22 +2496,24 @@ private fun ConsumptionReviewScreen(
                                     singleLine = true,
                                 )
                             }
-                            OutlinedTextField(
-                                value = amountStatus,
-                                onValueChange = {
-                                    amountStatus = it
-                                    onItemAmountStatusChanged(
-                                        consumption.clientKey,
-                                        item.nutritionClientKey,
-                                        it,
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth().testTag(
-                                    "consumption_item_amount_status_${consumption.clientKey}_${item.nutritionClientKey}",
-                                ),
-                                label = { Text("amount_status") },
-                                singleLine = true,
-                            )
+                            var statusOpen by remember { mutableStateOf(false) }
+                            Box {
+                                MaterialOutlinedButton(
+                                    onClick = { statusOpen = true },
+                                    modifier = Modifier.fillMaxWidth().testTag(
+                                        "consumption_item_amount_status_${consumption.clientKey}_${item.nutritionClientKey}",
+                                    ),
+                                ) { Text("섭취량 근거 · ${amountStatus.reviewOptionLabel()}") }
+                                DropdownMenu(expanded = statusOpen, onDismissRequest = { statusOpen = false }) {
+                                    com.pricetrace.receiptscanner.ingestion.CONSUMPTION_AMOUNT_STATUSES.forEach { status ->
+                                        DropdownMenuItem(text = { Text(status.reviewOptionLabel()) }, onClick = {
+                                            statusOpen = false
+                                            amountStatus = status
+                                            onItemAmountStatusChanged(consumption.clientKey, item.nutritionClientKey, status)
+                                        })
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -2597,7 +2565,6 @@ private fun CanonicalRestaurantNutritionReviewScreen(
                 is IngestionNutrition.MealComponentEstimate -> artifact.menuName
                 is IngestionNutrition.ProductLabel -> artifact.draft.productName
             }
-            val lineId = artifact.lineId
             val estimate = when (artifact) {
                 is IngestionNutrition.RestaurantEstimate -> artifact.estimate
                 is IngestionNutrition.RestaurantMenuEstimate -> artifact.estimate
@@ -2609,13 +2576,12 @@ private fun CanonicalRestaurantNutritionReviewScreen(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(menuName, style = MaterialTheme.typography.titleMedium)
-                    Text("receipt line · ${lineId ?: "없음"}")
                     if (artifact is IngestionNutrition.MealComponentEstimate) {
-                        Text("component_role · ${artifact.componentRole}")
+                        Text("구성 · ${artifact.componentRole.toString().lowercase().reviewOptionLabel()}")
                     }
                     if (estimate != null) {
                         Text(
-                            "추정 confidence · ${estimate.confidenceScore?.toString() ?: estimate.confidence}",
+                            "추정 신뢰도 · ${estimate.confidenceScore?.toString() ?: estimate.confidence}",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         NutritionPresentation.entries.forEach { entry ->
@@ -3215,7 +3181,7 @@ private fun FieldReviewScreen(
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("이용 형태", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        "${receipt.document.fulfillment.type.wireValue} · 근거 ${receipt.document.fulfillment.evidence.wireValue}",
+                        "${receipt.document.fulfillment.type.wireValue.reviewOptionLabel()} · 근거 ${receipt.document.fulfillment.evidence.wireValue.reviewOptionLabel()}",
                     )
                     Text(
                         "외부 JSON의 fulfillment도 원본 확인 전에는 초안으로만 취급합니다.",
@@ -3782,7 +3748,7 @@ private fun LineItemCard(
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(item.confidence.wireValue, style = MaterialTheme.typography.labelMedium)
+                    Text(item.confidence.wireValue.reviewOptionLabel(), style = MaterialTheme.typography.labelMedium)
                     if (item.isUserEntered()) {
                         Text(
                             "사용자 직접 입력 (OCR 근거 없음)",
@@ -3821,7 +3787,7 @@ private fun LineItemCard(
             ReviewTextField("행 금액", item.netAmountMinor?.toString().orEmpty(), onNetAmountChanged)
             item.foodService?.let { foodService ->
                 Text(
-                    "식당 역할: ${foodService.role.wireValue}" +
+                    "메뉴 역할 · ${foodService.role.canonicalDisplayName()}" +
                         (foodService.appliesToLineId?.let { " · 적용 대상: $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary,
@@ -3876,12 +3842,12 @@ private fun LineTypeMenu(current: ReceiptLineType, onChanged: (ReceiptLineType) 
     var expanded by remember { mutableStateOf(false) }
     Box {
         OutlinedButton(onClick = { expanded = true }, modifier = Modifier.testTag("line_type_${current.wireValue}")) {
-            Text(current.wireValue)
+            Text(current.canonicalDisplayName())
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             ReceiptLineType.entries.forEach { type ->
                 DropdownMenuItem(
-                    text = { Text(type.wireValue) },
+                    text = { Text(type.canonicalDisplayName()) },
                     onClick = {
                         expanded = false
                         onChanged(type)
@@ -3950,7 +3916,7 @@ private fun ReconciliationScreen(
             item { SectionTitle("검증 항목") }
             items(validation.issues, key = { "${it.code}:${it.fieldPath}" }) { issue ->
                 Text(
-                    "• ${issue.message} (${issue.fieldPath})",
+                    "• ${reviewFeedback(issue.message)}",
                     color = if (issue.severity == ValidationSeverity.WARNING) {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     } else {
@@ -4128,8 +4094,8 @@ fun JsonPreviewScreen(
                 Text(
                     when {
                         priceTraceSignedInEmail == null -> "이전 상품 전송 계정이 없습니다. 검수한 기록은 기기에 남습니다."
-                        canonicalPriceTraceReceiptId != null -> "PriceTrace 전송 완료 · $canonicalPriceTraceReceiptId"
-                        canonicalPriceTraceLastError != null -> "PriceTrace 재시도 필요 · $canonicalPriceTraceLastError"
+                        canonicalPriceTraceReceiptId != null -> "PriceTrace 전송 완료"
+                        canonicalPriceTraceLastError != null -> reviewFeedback(canonicalPriceTraceLastError)
                         else -> "검수된 전체 receipt.v2를 source images/raw text/payment reference 없이 제출합니다."
                     },
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4257,9 +4223,9 @@ fun JsonPreviewScreen(
             Text(
                 when {
                     cashOsSignedInEmail == null -> "이전 원장 전송 계정이 없습니다. 검수한 기록은 기기에 남습니다."
-                    cashOsReceiptId != null && cashOsReceiptReplayed == true -> "CashOS 기존 기록 확인: $cashOsReceiptId"
-                    cashOsReceiptId != null -> "CashOS 전송 완료: $cashOsReceiptId"
-                    cashOsReceiptLastError != null -> "CashOS 재시도 필요: $cashOsReceiptLastError"
+                    cashOsReceiptId != null && cashOsReceiptReplayed == true -> "기존 소비 기록 확인"
+                    cashOsReceiptId != null -> "소비 기록 전송 완료"
+                    cashOsReceiptLastError != null -> reviewFeedback(cashOsReceiptLastError)
                     else -> "CashOS에는 검수가 확정된 지출 정보만 보냅니다."
                 },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -4420,7 +4386,7 @@ private fun RestaurantReceiptSubmitScreen(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(item.description ?: "이름 없는 메뉴", style = MaterialTheme.typography.titleSmall)
-                        Text(item.type.wireValue, style = MaterialTheme.typography.labelSmall)
+                        Text(item.type.canonicalDisplayName(), style = MaterialTheme.typography.labelSmall)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text("${item.quantity?.value ?: "?"} × ${item.unitPriceAmountMinor ?: "?"}원")
@@ -4458,7 +4424,7 @@ private fun RestaurantReceiptSubmitScreen(
                         )
                     }
                     lastError?.let { error ->
-                        Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Text(reviewFeedback(error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -4529,7 +4495,7 @@ private fun PriceObservationSubmitScreen(
             MonochromeHologramHero(
                 eyebrow = "EXPLICIT SUBMISSION",
                 title = "선택한 가격 1건만\nPriceTrace로 보냅니다",
-                description = "판매처·관측일·정확한 상품 ID·단가와 임의 키만 전송합니다.",
+                description = "판매처, 관측일, 선택한 상품, 단가를 전송합니다.",
                 footer = if (isSignedIn) {
                     "상품 전송 가능 · 원본 자료는 기기에 유지"
                 } else {
@@ -4670,15 +4636,6 @@ private fun PriceObservationSubmitScreen(
                             },
                         )
                         Text(product.exactSelectionLabel, style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "catalog_product_id · ${product.catalogProductId}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (selected) {
-                                MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.68f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
                     }
                 }
             }
@@ -4755,7 +4712,7 @@ private fun PriceObservationSubmitScreen(
                     }
                     lastError?.let { error ->
                         Text(
-                            "최근 오류 · $error",
+                            reviewFeedback(error),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                         )
@@ -4911,7 +4868,7 @@ private fun EvaluationScreen(
             }
         }
         inputError?.let { error ->
-            item { Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("evaluation_input_error")) }
+            item { Text(reviewFeedback(error), color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("evaluation_input_error")) }
         }
         item {
             Button(

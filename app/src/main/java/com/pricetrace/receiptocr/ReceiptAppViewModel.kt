@@ -326,9 +326,9 @@ class ReceiptAppViewModel(
     private val ingestionSessionStore = container.ingestionSessionStore
     private val canonicalJsonValidator = AndroidCanonicalJsonValidator(
         container.canonicalIngestionUseCase,
-        container.evidenceArchivePort,
-        container.bundleDirectory,
+        bundleRoot = container.bundleDirectory,
         bundleStateStore = container.bundleStateStore,
+        localBundleReview = true,
     )
     private val canonicalBundleBatchCoordinator = AndroidBundleBatchCoordinator(
         validator = canonicalJsonValidator,
@@ -729,52 +729,10 @@ class ReceiptAppViewModel(
             }
             return
         }
-        mutableCanonicalJsonValidatorState.value = current.copy(busy = true, error = null, notice = null)
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val restored = canonicalJsonValidator.restoreBundleState(item.ingestionId)
-                    ?: error("저장된 bundle을 찾을 수 없습니다: ${item.ingestionId}")
-                val next = when {
-                    restored.bundle?.archiveStatus == AndroidEvidenceArchiveStatus.FAILED -> {
-                        mutableCanonicalBundleBatchState.value = batch.withItemStatus(
-                            itemId,
-                            AndroidBundleBatchItemStatus.ARCHIVING,
-                        )
-                        canonicalJsonValidator.archiveBundle(restored)
-                    }
-                    restored.bundle?.pendingRevision != null -> {
-                        mutableCanonicalBundleBatchState.value = batch.withItemStatus(
-                            itemId,
-                            AndroidBundleBatchItemStatus.REVIEW_REQUIRED,
-                        )
-                        canonicalJsonValidator.retryCanonicalRevision(restored)
-                    }
-                    restored.session?.let { it.verifiedCanonicalFingerprint == it.canonicalFingerprint } == true -> {
-                        mutableCanonicalBundleBatchState.value = batch.withItemStatus(
-                            itemId,
-                            AndroidBundleBatchItemStatus.SUBMITTING,
-                        )
-                        canonicalJsonValidator.retry(restored)
-                    }
-                    else -> restored.copy(error = "검수 완료 또는 보관 실패 상태의 항목만 재시도할 수 있습니다.")
-                }
-                mutableCanonicalJsonValidatorState.value = next.copy(busy = false)
-                updateCanonicalBatchItem(next)
-            } catch (cancelled: CancellationException) {
-                mutableCanonicalJsonValidatorState.value = mutableCanonicalJsonValidatorState.value.copy(busy = false)
-                throw cancelled
-            } catch (error: Exception) {
-                mutableCanonicalJsonValidatorState.value = mutableCanonicalJsonValidatorState.value.copy(
-                    busy = false,
-                    error = error.message ?: error.javaClass.simpleName,
-                    notice = null,
-                )
-                mutableCanonicalBundleBatchState.value = mutableCanonicalBundleBatchState.value.copy(busy = false)
-            }
-        }
+        // A retry only reopens the selected local review. Sending a summary requires
+        // its own account-bound preview and confirmation.
+        loadCanonicalBundleItem(item.ingestionId)
     }
-
-    fun retryCanonicalBundleArchive() = runCanonicalJsonValidator(canonicalJsonValidator::archiveBundle)
 
     fun retryCanonicalBundleRevision() = runCanonicalJsonValidator(canonicalJsonValidator::retryCanonicalRevision)
 
@@ -1018,7 +976,7 @@ class ReceiptAppViewModel(
                 itemId = recovery.ingestionId,
                 sourceName = recovery.bundle.sourceName,
                 ingestionId = recovery.ingestionId,
-            ).fromRecovery(recovery, envelope, session)
+            ).fromRecovery(recovery, envelope, session, localBundleReview = true)
         }
         if (restored.isNotEmpty()) {
             mutableCanonicalBundleBatchState.value = AndroidBundleBatchState(items = restored)
@@ -3747,7 +3705,7 @@ class ReceiptAppViewModel(
                 state.preflightDecision
             },
             message = if (cleared) {
-                "암호화 저장된 Gemini API 키를 삭제했습니다. 빌드 기본 키가 있으면 계속 사용합니다."
+                "이 기기의 Gemini 개인 키를 삭제했습니다. 직접 검수는 계속 사용할 수 있습니다."
             } else {
                 "API 키 삭제를 완전히 확인하지 못했습니다. 앱을 다시 열어 구성 상태를 확인하세요."
             },

@@ -104,7 +104,6 @@ fun ReceiptOcrApp(
         onCanonicalJsonProjectionSelected = viewModel::selectCanonicalJsonProjection,
         onCanonicalJsonSubmit = viewModel::submitCanonicalJsonValidator,
         onCanonicalJsonRetry = viewModel::retryCanonicalJsonValidator,
-        onCanonicalBundleArchiveRetry = viewModel::retryCanonicalBundleArchive,
         onCanonicalBundleRevisionRetry = viewModel::retryCanonicalBundleRevision,
         onCanonicalReviewMerchantNameChanged = viewModel::updateCanonicalMerchantName,
         onCanonicalReviewFieldChanged = viewModel::updateCanonicalField,

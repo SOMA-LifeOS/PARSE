@@ -58,7 +58,7 @@ internal fun ProductBrandResolutionEditor(product: ProductCandidate, drafts: Lis
                         OutlinedTextField(query,{query=it},label={Text("${field.label} 검색어")},singleLine=true,enabled=!busy,modifier=Modifier.fillMaxWidth().testTag("pt_brand_query_${field.wire}"))
                         when {
                             loading -> Text("브랜드 검색 중…")
-                            error!=null -> { Text(error!!,color=MaterialTheme.colorScheme.error); TextButton({retry++}) { Text("다시 시도") } }
+                            error!=null -> { Text(reviewFeedback(error.orEmpty()),color=MaterialTheme.colorScheme.error); TextButton({retry++}) { Text("다시 시도") } }
                             matches.isEmpty() -> Text("검색 결과가 없습니다. 관측값은 그대로 유지됩니다.")
                             else -> matches.forEach { match ->
                                 OutlinedButton({onChange(match.select(product,field));open=false},enabled=!busy,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp).testTag("pt_brand_result_${match.brandId}_${field.wire}")) {

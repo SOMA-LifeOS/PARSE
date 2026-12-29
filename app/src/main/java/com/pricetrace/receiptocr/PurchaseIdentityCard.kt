@@ -17,7 +17,6 @@ internal fun PurchaseIdentityCard(card: PurchaseIdentityReviewCard, enabled: Boo
         Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("${card.command.entity.label} 연결",style = MaterialTheme.typography.titleMedium)
             Text("관측값: ${card.observed}")
-            Text("${card.command.purchaseRecordClientKey} / ${card.command.lineKey}",style = MaterialTheme.typography.bodySmall)
             Text(card.statusLabel)
             OutlinedTextField(query,{ query = it.take(200) },label = { Text("검색어") },singleLine = true,modifier = Modifier.fillMaxWidth(),enabled = enabled)
             OutlinedButton(onClick = { onCommand(card.command.copy(query = query)) },enabled = enabled,modifier = Modifier.fillMaxWidth()) {

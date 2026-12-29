@@ -50,9 +50,10 @@ internal fun ReviewWorkspaceBar(state: ReceiptAppUiState, source: ReviewSourceSe
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("review_workspace")) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(state.receipt?.merchant?.name ?: state.nutritionDraft?.productName ?: "검수 작업",
+                    val document = state.screen == AppScreen.CANONICAL_JSON_VALIDATOR
+                    Text(if (document) "문서 검수" else state.receipt?.merchant?.name ?: state.nutritionDraft?.productName ?: "검수 작업",
                         style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                    val verified = state.receipt?.document?.source?.transcriptionStatus == TranscriptionStatus.USER_VERIFIED
+                    val verified = !document && state.receipt?.document?.source?.transcriptionStatus == TranscriptionStatus.USER_VERIFIED
                     Text(if (verified) "영수증 검수 확정" else "원본과 비교해 확인하세요", style = MaterialTheme.typography.bodySmall)
                 }
                 TextButton(onClick = onSource, modifier = Modifier.heightIn(min = 48.dp).testTag("review_source_button")) {
@@ -80,6 +81,7 @@ internal fun ReviewWorkspaceBar(state: ReceiptAppUiState, source: ReviewSourceSe
 @Composable
 internal fun ReviewSourceDialog(pages: List<ReceiptPage>, resolve: (String) -> File,
     bundleFiles: Map<String, String>, selection: ReviewSourceSelection, onDismiss: () -> Unit,
+    originalText: String? = null,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize().systemBarsPadding().testTag("review_source_dialog"), color = MaterialTheme.colorScheme.background) {
@@ -97,7 +99,8 @@ internal fun ReviewSourceDialog(pages: List<ReceiptPage>, resolve: (String) -> F
                         EvidenceImage(page, resolve(page.storageKey), if (page.id == selection.pageId) selection.boxes else emptyList(), true, 420)
                     }
                     items(bundleFiles.entries.sortedBy { if (it.key in selection.attachmentIds) 0 else 1 }, key = { it.key }) { (_, path) -> ReviewFileImage(File(path)) }
-                    if (pages.isEmpty() && bundleFiles.isEmpty()) item {
+                    if (originalText != null) item { Text(originalText) }
+                    if (pages.isEmpty() && bundleFiles.isEmpty() && originalText == null) item {
                         Text("연결된 원본 이미지가 없습니다. 원본이 필요한 작업은 원본을 첨부한 뒤 확정하세요.", Modifier.testTag("source_unavailable"))
                     }
                     selection.recognizedText?.let { text -> item { Text("인식된 글자 (원본과 대조 필요)\n$text") } }
@@ -118,7 +121,6 @@ private fun ReviewFileImage(file: File) {
     var pan by remember(file) { mutableStateOf(Offset.Zero) }
     val transform = rememberTransformableState { _, zoom, delta, _ -> scale = (scale * zoom).coerceIn(1f, 5f); pan = if (scale == 1f) Offset.Zero else pan + delta }
     Column {
-        Text(file.name, style = MaterialTheme.typography.bodySmall)
         Row { TextButton(onClick = { scale = 1f; pan = Offset.Zero }) { Text("화면 맞춤") } }
         Box(Modifier.fillMaxWidth().height(420.dp).clipToBounds()) {
             bitmap?.let { Image(it, "원본 자료: ${file.name}", Modifier.fillMaxSize().graphicsLayer(scaleX = scale, scaleY = scale, translationX = pan.x, translationY = pan.y).transformable(transform), contentScale = ContentScale.Fit) }

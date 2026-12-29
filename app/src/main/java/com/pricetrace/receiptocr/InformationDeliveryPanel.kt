@@ -33,7 +33,7 @@ internal fun InformationDeliveryPanel(model: InformationArchiveViewModel) {
         }
         model.deliveryHistory.forEach { attempt ->
             Text("${if (attempt.state == InformationDeliveryState.DELIVERED) "검토함 도착" else "완료 확인 필요"} · ${attempt.target.email}", style = MaterialTheme.typography.bodySmall)
-            Text("${attempt.attemptedAt}\n${attempt.message}", style = MaterialTheme.typography.bodySmall)
+            Text("${attempt.attemptedAt}\n${reviewFeedback(attempt.message)}", style = MaterialTheme.typography.bodySmall)
         }
     }
 }
