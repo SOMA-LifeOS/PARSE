@@ -158,8 +158,15 @@ class CanonicalIngestionUseCase(
         verificationBasis: VerificationBasis = VerificationBasis.SOURCE_EVIDENCE,
         requireArchivedEvidence: Boolean = false,
         evidenceArchiveComplete: Boolean = false,
+        localBundleReview: Boolean = false,
     ): CanonicalConfirmationResult {
-        prepareExistingSession(ingestionId, envelope)
+        // An old checkpoint can trigger an owner lookup and resume a pending nutrition
+        // projection. An on-device review has no permission to perform either operation.
+        if (localBundleReview) {
+            require(verificationBasis == VerificationBasis.SOURCE_EVIDENCE && !requireArchivedEvidence)
+        } else {
+            prepareExistingSession(ingestionId, envelope)
+        }
         if (requireArchivedEvidence && verificationBasis == VerificationBasis.SOURCE_EVIDENCE && !evidenceArchiveComplete) {
             return CanonicalConfirmationResult(
                 IngestionStartResult.Failure(listOf("evidence_archive_required")),
@@ -272,6 +279,7 @@ class CanonicalIngestionUseCase(
                 is IngestionStartResult.Failure -> return CanonicalConfirmationResult(result, promoted)
             }
         }
+        if (localBundleReview) return CanonicalConfirmationResult(IngestionStartResult.Success(latest), promoted)
         when (val resolution = resolvePendingMerchantIdentityAndResume(ingestionId, promoted)) {
             is ProjectionSubmission.Failure -> return CanonicalConfirmationResult(
                 IngestionStartResult.Failure(listOf(resolution.message)), promoted,

@@ -12,6 +12,7 @@ class ReviewPresentationTest {
         assertEquals("검수 자료", "content://private/path/document".reviewSourceName())
         assertEquals("우리 식당", "우리 식당.yeonsik".reviewSourceName())
         assertTrue(reviewFeedback("Evidence credentials are missing").contains("기기"))
+        assertTrue(reviewFeedback("accepted_receipt_source_revision_conflict").contains("보존"))
         assertFalse(reviewFeedback("오류 - $generated").contains(generated))
         assertFalse(reviewFeedback("오류 - https://internal.test").contains("internal"))
         assertFalse(reviewFeedback("Unexpected internal error").contains("internal"))

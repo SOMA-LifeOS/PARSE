@@ -9,7 +9,9 @@ private val technicalValue = Regex(
 private val koreanText = Regex("[가-힣]")
 
 /** Older checkpoints keep diagnostics verbatim. Never use them as customer-facing labels. */
-internal fun reviewFeedback(detail: String): String = when {
+fun reviewFeedback(detail: String): String = when {
+    detail.contains("source_revision_conflict", ignoreCase = true) ->
+        "이미 승인된 내용과 일치하는지 확인할 수 없습니다. 원본과 이전 기록을 모두 보존했습니다."
     detail.contains("Evidence credentials", ignoreCase = true) ->
         "이 자료는 기기에 남아 있습니다. 내용을 확인한 뒤 검수를 확정하세요."
     detail.contains("revision", ignoreCase = true) ->
@@ -24,7 +26,7 @@ internal fun reviewFeedback(detail: String): String = when {
     else -> detail
 }
 
-internal fun String.reviewSourceName(fallback: String = "검수 자료"): String {
+fun String.reviewSourceName(fallback: String = "검수 자료"): String {
     val label = trim().removeSuffix(".yeonsik").removeSuffix(".json")
     return label.takeIf {
         it.isNotBlank() && !technicalValue.containsMatchIn(it) && it.none { c -> c == '/' || c == '\\' || c.isISOControl() }
@@ -54,7 +56,7 @@ private val optionLabels = mapOf(
     "purchase_line" to "구매 항목", "menu_component" to "메뉴 구성",
 )
 
-internal fun String.reviewOptionLabel(): String = optionLabels[this]
+fun String.reviewOptionLabel(): String = optionLabels[this]
     ?: if (contains(" / ") && contains(" · ")) substringAfter(" · ").reviewSourceName("구매 항목") else this
 
 private val internalFields = setOf(
@@ -63,7 +65,7 @@ private val internalFields = setOf(
 )
 
 /** Identifiers remain intact for edits and audit. Only visible names use the local document order. */
-internal fun CanonicalEditableField.forReview(envelope: YeonsikOcrEnvelope): CanonicalEditableField? {
+fun CanonicalEditableField.forReview(envelope: YeonsikOcrEnvelope): CanonicalEditableField? {
     if (path.substringAfterLast('.') in internalFields) return null
     val parent = path.substringBefore('[')
     val key = path.substringAfter('[', "").substringBefore(']')

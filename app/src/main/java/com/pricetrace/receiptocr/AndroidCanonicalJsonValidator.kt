@@ -24,6 +24,7 @@ import com.pricetrace.receiptscanner.ingestion.YeonsikBundle
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleManifestCodec
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleMaterializer
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleReader
+import com.pricetrace.receiptscanner.ingestion.verifyLocalBundleEvidence
 import com.pricetrace.receiptscanner.review.CanonicalReviewController
 import com.pricetrace.receiptscanner.review.CanonicalReviewEdit
 import kotlinx.coroutines.Dispatchers
@@ -175,7 +176,7 @@ class AndroidCanonicalJsonValidator(
                                     requireNotNull(existing.localDocumentId),
                                     preservePersistedVerification = true,
                                 )
-                                useCase.prepareExistingSession(result.session.ingestionId, envelope)?.let { session ->
+                                existingBundleSession(result.session.ingestionId, envelope)?.let { session ->
                                     existing.copy(envelope = envelope, session = session)
                                 }
                             }
@@ -655,7 +656,7 @@ class AndroidCanonicalJsonValidator(
             recovery.localDocumentId,
             preservePersistedVerification = true,
         )
-        val session = useCase.prepareExistingSession(recovery.ingestionId, envelope, restoredSnapshot = true) ?: return null
+        val session = existingBundleSession(recovery.ingestionId, envelope, restored = true) ?: return null
         val plan = useCase.plan(envelope)
         val recoveredBundle = when {
             recovery.bundle.archiveStatus == AndroidEvidenceArchiveStatus.ARCHIVING -> recovery.bundle.copy(
@@ -775,6 +776,7 @@ class AndroidCanonicalJsonValidator(
             verificationBasis = state.verificationBasis,
             requireArchivedEvidence = state.bundle != null && !localBundleReview,
             evidenceArchiveComplete = state.bundle?.archiveStatus == AndroidEvidenceArchiveStatus.ARCHIVED,
+            localBundleReview = localBundleReview && state.bundle != null,
         )
         val result = confirmation.result
         val session = when (result) {
@@ -878,28 +880,19 @@ class AndroidCanonicalJsonValidator(
     }
 
     /** A reopened document must still match the exact original and its local attachment bytes. */
+    private suspend fun existingBundleSession(id: String, envelope: YeonsikOcrEnvelope, restored: Boolean = false) =
+        if (localBundleReview) useCase.session(id) else useCase.prepareExistingSession(id, envelope, restored)
+
     private fun verifyLocalEvidence(state: AndroidCanonicalJsonValidatorState, bundle: AndroidBundleState) {
-        val manifest = YeonsikBundleManifestCodec.decode(bundle.manifestJson)
-        require(sha256(state.rawJson) == manifest.canonicalSha256 && manifest.canonicalSha256 == bundle.canonicalSha256) {
-            "원본 내용이 달라졌습니다. 처음 가져온 자료를 다시 확인하세요."
-        }
         val id = requireNotNull(state.ingestionId)
         require(id.matches(Regex("[A-Za-z0-9._-]{1,160}")) && id !in setOf(".", ".."))
         val materializer = AndroidBundleMaterializer(requireNotNull(bundleRoot).resolve(id))
-        manifest.evidence.distinctBy { it.path }.forEach { source ->
+        verifyLocalBundleEvidence(state.rawJson, bundle.canonicalSha256, bundle.manifestJson) { source ->
             val file = materializer.fileFor(source.path)
-            require(file.isFile && file.canRead() && file.length() == source.byteSize &&
-                file.path == bundle.evidencePaths[source.sourceFileId]) {
+            require(file.path == bundle.evidencePaths[source.sourceFileId]) {
                 "원본 파일을 읽을 수 없습니다. 처음 가져온 자료를 다시 확인하세요."
             }
-            val digest = MessageDigest.getInstance("SHA-256")
-            java.security.DigestInputStream(file.inputStream(), digest).use { stream ->
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (stream.read(buffer) >= 0) { /* Feed all bytes to the digest. */ }
-            }
-            require(digest.digest().joinToString("") { "%02x".format(it) } == source.sha256) {
-                "원본 파일이 달라졌습니다. 처음 가져온 자료를 다시 확인하세요."
-            }
+            file
         }
     }
 
