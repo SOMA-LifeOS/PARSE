@@ -1,38 +1,32 @@
 """Local, offline checks also run in the Android unit test job."""
 from pathlib import Path
 import re
-import shutil
-import subprocess
-import sys
-import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class AndroidChecks(unittest.TestCase):
-    def test_bootstrap_preserves_existing_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / ".github").mkdir()
-            script = root / ".github/prepare-ci-env.py"
-            shutil.copyfile(ROOT / ".github/prepare-ci-env.py", script)
-            template = (ROOT / ".env.example").read_text(encoding="utf-8")
-            (root / ".env.example").write_text(
-                template.replace("EMAIL=", "EMAIL=template-canary") + "\nEXTRA=template-canary\n",
-                encoding="utf-8",
-            )
-            command = [sys.executable, str(script)]
-            subprocess.run(command, cwd=root, check=True)
-            env = root / ".env"
-            self.assertNotIn(b"template-canary", env.read_bytes())
-            self.assertIn(b"EMAIL=ci@example.invalid", env.read_bytes())
-            sentinel = b"EMAIL=local-canary\r\n"
-            env.write_bytes(sentinel)
-            result = subprocess.run(command, cwd=root, capture_output=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertEqual(env.read_bytes(), sentinel)
-            self.assertNotIn(b"local-canary", result.stdout + result.stderr)
+    def test_android_uses_only_public_project_configuration(self):
+        build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertIn("PARSE_SOMA_PROJECT_REF", build)
+        for member in ["DEFAULT_NUTRITION_EMAIL", "DEFAULT_NUTRITION_PASSWORD", "readDotEnv", "personalBuildFields"]:
+            self.assertNotIn(member, build)
+        self.assertNotIn('file(".env")', build)
+        desktop = (ROOT / "desktop-app/build.gradle.kts").read_text(encoding="utf-8")
+        self.assertNotIn('file(".env")', desktop)
+
+    def test_account_entries_do_not_offer_legacy_connection_forms(self):
+        for module in ("app", "desktop-app"):
+            names = ("ReceiptScreens.kt", "InformationDeliveryPanel.kt") if module == "app" else ("InformationDeliveryPanel.kt",)
+            for name in names:
+                path, = (ROOT / module / "src/main").rglob(name)
+                source = path.read_text(encoding="utf-8")
+                for field in ["_supabase_url", "_publishable_key", "수신 서버 주소", "공개 연결 키", "수신 계정 이메일"]:
+                    self.assertNotIn(field, source)
+        screen, = (ROOT / "app/src/main").rglob("ReceiptScreens.kt")
+        text = screen.read_text(encoding="utf-8").split("private fun ApiSettingsScreen(", 1)[1]
+        self.assertLess(text.index("AccountEntry("), text.index("GeminiApiSettingsCard("))
 
     def test_shared_light_dark_and_status_colors(self):
         # Compare both palettes and the status getters without depending on Compose.

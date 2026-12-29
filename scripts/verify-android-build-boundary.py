@@ -46,33 +46,34 @@ def config(project, variant):
     source = (folder / "com/pricetrace/receiptocr/BuildConfig.java").read_text(encoding="utf-8")
     if "ENV_" in source:
         raise RuntimeError(f"Unexpected raw .env fields in {variant}")
-    if variant == "release":
-        check_clean(source.encode(), "release BuildConfig")
-        defaults = re.findall(r'public static final String (DEFAULT_\w+) = "(.*?)";', source)
-        if len(defaults) != 12 or any(value for name, value in defaults if name != "DEFAULT_GEMINI_MODEL"):
-            raise RuntimeError("Unexpected release configuration")
+    check_clean(source.encode(), f"{variant} BuildConfig")
+    defaults = re.findall(r'public static final String (DEFAULT_\w+) = "(.*?)";', source)
+    if any(name.endswith(("_EMAIL", "_PASSWORD")) for name, _ in defaults):
+        raise RuntimeError(f"Unexpected login field in {variant} BuildConfig")
+    if any(value for name, value in defaults if name != "DEFAULT_GEMINI_MODEL"):
+        raise RuntimeError(f"Unexpected service default in {variant} configuration")
+    if not re.search(r'PARSE_SOMA_PROJECT_REF = "(?:[a-z0-9]{20})?";', source):
+        raise RuntimeError(f"Missing or invalid PARSE project reference in {variant} configuration")
     return source
 
 
 def verify(project, offline):
-    build(project, ":app:generateReleaseBuildConfig", offline=offline)
-    baseline = config(project, "release")
+    variants = ("debug", "release")
+    build(project, ":app:generateDebugBuildConfig", ":app:generateReleaseBuildConfig", offline=offline)
+    baseline = {variant: config(project, variant) for variant in variants}
     fixture = "".join(f"{k}={v}\n" for k, v in FIXTURE.items())
     (project / ".env").write_text(fixture, encoding="utf-8")
-    build(project, ":app:generateDebugBuildConfig", ":app:assembleRelease", offline=offline)
-    debug = config(project, "debug")
-    for name, value in FIXTURE.items():
-        if (value in debug) != (name != "UNRELATED_PRIVATE_SETTING"):
-            raise RuntimeError(f"Unexpected debug handling of {name}")
-    if config(project, "release") != baseline:
-        raise RuntimeError("Personal settings changed release BuildConfig")
-    apks = list((project / "app/build/outputs/apk/release").glob("*.apk"))
-    if len(apks) != 1:
-        raise RuntimeError("Expected one release APK")
-    with ZipFile(apks[0]) as apk:
-        for entry in apk.infolist():
-            check_clean(apk.read(entry), entry.filename)
-        print(f"PASS: both variants, Gradle output and {len(apk.infolist())} release APK entries")
+    build(project, ":app:assembleDebug", ":app:assembleRelease", offline=offline)
+    for variant in variants:
+        if config(project, variant) != baseline[variant]:
+            raise RuntimeError(f"Local settings changed {variant} BuildConfig")
+        apks = list((project / "app/build/outputs/apk" / variant).glob("*.apk"))
+        if len(apks) != 1:
+            raise RuntimeError(f"Expected one {variant} APK")
+        with ZipFile(apks[0]) as apk:
+            for entry in apk.infolist():
+                check_clean(apk.read(entry), entry.filename)
+            print(f"PASS: {variant} BuildConfig, Gradle output and {len(apk.infolist())} APK entries")
 
 
 if __name__ == "__main__":

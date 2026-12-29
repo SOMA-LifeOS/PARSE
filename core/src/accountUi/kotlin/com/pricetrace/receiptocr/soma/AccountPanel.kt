@@ -63,7 +63,7 @@ fun ReviewEntry(review: VerifiedReview?, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun AccountPanel(account: SomaAccount, desktop: Boolean = false, modifier: Modifier = Modifier) {
+fun AccountPanel(account: SomaAccount, modifier: Modifier = Modifier, desktop: Boolean = false) {
     val state by account.state.collectAsState()
     if (state.page == AccountPage.WORKSPACE) return
     val colors = MaterialTheme.colorScheme
