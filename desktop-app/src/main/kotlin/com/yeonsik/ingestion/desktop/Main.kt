@@ -21,7 +21,7 @@ import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 
 fun main() = application {
-    val controller = remember { DesktopIngestionController() }
+    val controller = remember { DesktopIngestionController(localBundleReview = true) }
     val batchCoordinator = remember(controller) { DesktopBatchCoordinator(controller) }
     var closeError by remember { mutableStateOf<String?>(null) }
     var informationOpen by remember { mutableStateOf(false) }

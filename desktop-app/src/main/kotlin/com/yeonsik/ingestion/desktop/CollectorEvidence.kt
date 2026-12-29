@@ -1,5 +1,7 @@
 package com.yeonsik.ingestion.desktop
 
+import com.pricetrace.receiptocr.reviewSourceName
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.focusable
 import androidx.compose.ui.input.key.*
@@ -76,8 +78,12 @@ fun EvidenceInspector(
             val selected = state.evidence.firstOrNull { it.attachmentId == selectedEvidenceId } ?: state.evidence.firstOrNull()
             if (selected != null) EvidencePreview(selected)
             var attachOpen by rememberSaveable { mutableStateOf(false) }
-            CollectorButton(if (attachOpen) "원본 추가 닫기" else "원본 추가", { attachOpen = !attachOpen }, emphasized = false)
-            if (attachOpen) CollectorSection("원본 추가", "검수 자료에 원본을 연결합니다.") {
+            if (state.localBundleReview) {
+                state.envelope?.source?.userText?.takeIf(String::isNotBlank)?.let { original ->
+                    CollectorSection("원본 텍스트", "문서를 가져올 때 입력한 내용입니다.") { Text(original) }
+                }
+            } else CollectorButton(if (attachOpen) "원본 추가 닫기" else "원본 추가", { attachOpen = !attachOpen }, emphasized = false)
+            if (!state.localBundleReview && attachOpen) CollectorSection("원본 추가", "검수 자료에 원본을 연결합니다.") {
                 if (state.session == null) {
                     Text(
                         "검토할 항목을 열면 연결된 영수증·라벨·사진을 여기에서 확인할 수 있습니다.",
@@ -103,7 +109,7 @@ fun EvidenceInspector(
                 }
             }
 
-            CollectorSection("연결된 원본", "원본을 클릭하면 미리보기가 바뀝니다.") {
+            if (!state.localBundleReview || state.evidence.isNotEmpty()) CollectorSection("연결된 원본", "원본을 클릭하면 미리보기가 바뀝니다.") {
                 if (state.evidence.isEmpty()) {
                     Text("첨부된 원본이 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                 } else {
@@ -118,7 +124,10 @@ fun EvidenceInspector(
                 }
             }
 
-            state.bundleMetadata?.archiveStatus?.let { status ->
+            if (state.localBundleReview) {
+                Text("원본은 이 기기에 남습니다. 검수를 확정한 뒤 요약만 SOMA에 보관할 수 있습니다.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else state.bundleMetadata?.archiveStatus?.let { status ->
                 ValidationMessage(
                     message = "증거 보관 상태: ${DesktopUiLabels.evidenceArchiveStatus(status)}",
                     kind = when (status) {
@@ -172,7 +181,7 @@ private fun EvidenceListItem(
             .heightIn(min = CollectorTokens.compactControlHeight)
             .collectorFocusOutline(CollectorTokens.panelShape)
             .semantics {
-                contentDescription = "${DesktopUiLabels.sourceAttachmentType(evidence.type)} 원본 ${evidence.path.fileName}. ${if (readable) "클릭하여 미리보기" else "파일을 읽을 수 없음"}${if (selected) ", 선택됨" else ""}"
+                contentDescription = "${DesktopUiLabels.sourceAttachmentType(evidence.type)} 원본. ${if (readable) "클릭하여 미리보기" else "파일을 읽을 수 없음"}${if (selected) ", 선택됨" else ""}"
             },
         shape = CollectorTokens.panelShape,
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
@@ -194,7 +203,7 @@ private fun EvidenceListItem(
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(CollectorTokens.space1)) {
                 Text(DesktopUiLabels.sourceAttachmentType(evidence.type), style = MaterialTheme.typography.labelLarge)
-                Text(evidence.path.fileName.toString(), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(evidence.path.fileName.toString().reviewSourceName("원본 자료"), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     if (readable) "선택하여 원본 미리보기" else "파일을 읽을 수 없음",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -218,7 +227,7 @@ private fun EvidencePreview(evidence: DesktopEvidenceAttachment) {
     }
     var enlarged by rememberSaveable(evidence.path.toString()) { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("원본 · ${evidence.path.fileName}", style = MaterialTheme.typography.labelLarge)
+        Text("원본 · ${DesktopUiLabels.sourceAttachmentType(evidence.type)}", style = MaterialTheme.typography.labelLarge)
         if (loading) Text("원본을 불러오는 중")
         else if (bitmap == null) ValidationMessage("이 원본은 미리볼 수 없습니다.", CollectorStatusKind.REVIEW,
             recoveryHint = "파일 연결은 유지됩니다. 파일 위치와 이미지 형식을 확인하세요.")

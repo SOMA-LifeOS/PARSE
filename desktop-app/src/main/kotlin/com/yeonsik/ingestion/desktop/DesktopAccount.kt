@@ -38,7 +38,9 @@ internal fun DesktopAccount(
         val summary = remember(state, batchState.busy) {
             VerifiedReview.document(state.session, state.envelope,
                 hasPendingChanges = state.reviewDrafts.isNotEmpty() || state.reviewFieldErrors.isNotEmpty() ||
-                    state.busy || batchState.busy || state.draftSaveError != null)
+                    state.busy || batchState.busy || state.draftSaveError != null || state.error != null ||
+                    state.bundleMetadata?.needsLocalRevision == true ||
+                    state.bundleValidationStatus == DesktopBundleValidationStatus.INVALID)
         }
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),

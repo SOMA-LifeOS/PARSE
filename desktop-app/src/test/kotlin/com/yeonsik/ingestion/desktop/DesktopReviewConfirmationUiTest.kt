@@ -21,6 +21,34 @@ import javax.imageio.ImageIO
 class DesktopReviewConfirmationUiTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun onDeviceReviewHasNoLegacyArchiveOrSendAction() {
+        val state = sampleState().let { it.copy(localBundleReview = true, bundleMetadata = it.bundleMetadata!!.copy(
+            archiveStatus = DesktopEvidenceArchiveStatus.FAILED, archiveError = "Evidence credentials are missing")) }
+        val blocker = reviewConfirmationBlocker(state, busy = false, revisionReady = true)
+        var confirmations = 0
+        compose.setContent {
+            CollectorTheme {
+                Surface(Modifier.requiredSize(640.dp, 480.dp)) {
+                    ConfirmAndSubmitSection(
+                        state = state, busy = false, canVerify = blocker == null, canSubmit = false,
+                        confirmationBlocker = blocker, verificationBasis = VerificationBasis.SOURCE_EVIDENCE,
+                        selectedProjections = emptySet(), submitConfirmationOpen = false,
+                        onVerificationBasisSelected = {}, onVerify = { confirmations++ },
+                        onOpenSubmitConfirmation = { error("Unexpected delivery") },
+                        onDismissSubmitConfirmation = {}, onConfirmSubmit = { error("Unexpected delivery") },
+                        onRetryArchive = { error("Unexpected archive") }, onRetryRevision = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Evidence credentials", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("원본 보관 다시 시도").assertDoesNotExist()
+        compose.onNodeWithText("선택한 곳에 보내기").assertDoesNotExist()
+        capture("review-confirmation-local")
+        compose.onNodeWithText("검수 완료 · 확정하기").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(1, confirmations) }
+    }
+
     @Test fun receiptAndNutritionShowThreeAppChoicesAndToggleAllInternalStagesTogether() {
         val envelope = YeonsikOcrEnvelopeCodec.decode(File("../examples/yeonsik-ocr.v2.packaged-product.example.json").readText(), "three-apps")
             .copy(receipt = com.pricetrace.receiptscanner.export.ReceiptV2Json.decode(File("../examples/receipt.v2.example.json").readText()))
