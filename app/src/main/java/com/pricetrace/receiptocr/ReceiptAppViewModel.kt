@@ -214,11 +214,7 @@ data class ReceiptAppUiState(
     val isProcessingOcr: Boolean = false,
     val isRequestingAiCorrections: Boolean = false,
     val isExporting: Boolean = false,
-    val isNutritionSigningIn: Boolean = false,
     val isNutritionPublishing: Boolean = false,
-    val isPriceTraceSigningIn: Boolean = false,
-    val isCashOsSigningIn: Boolean = false,
-    val isEvidenceSigningIn: Boolean = false,
     val message: String? = null,
     val possibleDuplicatePageIds: List<String> = emptyList(),
     val currentDocumentId: String? = null,
@@ -257,17 +253,9 @@ data class ReceiptAppUiState(
     val isRequestingNutritionAiCorrections: Boolean = false,
     val nutritionAiAssessment: NutritionEvidenceAssessment? = null,
     val nutritionValidationErrors: List<String> = emptyList(),
-    val nutritionSupabaseUrl: String = "",
-    val isNutritionPublishableKeyConfigured: Boolean = false,
     val nutritionSignedInEmail: String? = null,
-    val priceTraceSupabaseUrl: String = "",
-    val isPriceTracePublishableKeyConfigured: Boolean = false,
     val priceTraceSignedInEmail: String? = null,
-    val cashOsSupabaseUrl: String = "",
-    val isCashOsPublishableKeyConfigured: Boolean = false,
     val cashOsSignedInEmail: String? = null,
-    val evidenceSupabaseUrl: String = "",
-    val isEvidencePublishableKeyConfigured: Boolean = false,
     val evidenceSignedInEmail: String? = null,
     val priceObservationSources: List<PriceObservationSource> = emptyList(),
     val priceObservationProducts: List<PriceObservationProduct> = emptyList(),
@@ -315,6 +303,7 @@ class ReceiptAppViewModel(
     application: Application,
     private val savedStateHandle: SavedStateHandle,
 ) : AndroidViewModel(application) {
+    internal val account = androidAccount(application, viewModelScope)
     private val container = (application as ReceiptOcrApplication).container
     private val repository = container.sessionRepository
     private val captureProvider = container.captureProvider
@@ -394,7 +383,6 @@ class ReceiptAppViewModel(
         refreshPriceTraceConnectionState()
         refreshCashOsConnectionState()
         refreshEvidenceConnectionState()
-        autoSignInFromBuildEnvironment()
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val restored = canonicalJsonValidator.restoreBundleState()
@@ -413,19 +401,6 @@ class ReceiptAppViewModel(
                 )
             }
         }
-    }
-
-    private fun autoSignInFromBuildEnvironment() {
-        val config = nutritionSupabaseStore.read()
-        if (
-            config.isSignedIn ||
-            BuildConfig.DEFAULT_NUTRITION_EMAIL.isBlank() ||
-            BuildConfig.DEFAULT_NUTRITION_PASSWORD.isBlank()
-        ) return
-        signInNutrition(
-            email = BuildConfig.DEFAULT_NUTRITION_EMAIL,
-            password = BuildConfig.DEFAULT_NUTRITION_PASSWORD,
-        )
     }
 
     fun prepareScanner(
@@ -1711,133 +1686,6 @@ class ReceiptAppViewModel(
         )
     }
 
-    fun saveNutritionConnection(url: String, publishableKey: String) {
-        val existing = nutritionSupabaseStore.read()
-        val effectiveKey = publishableKey.trim().ifEmpty { existing.publishableKey }
-        nutritionSupabaseStore.saveConnection(url, effectiveKey)
-            .onSuccess {
-                refreshNutritionConnectionState(
-                    message = "Nutrition Supabase 연결 정보를 저장했습니다. 로그인 후에만 private 식품을 전송합니다.",
-                )
-            }
-            .onFailure { error ->
-                mutableUiState.value = mutableUiState.value.copy(
-                    message = error.message ?: "Nutrition Supabase 연결 정보를 저장하지 못했습니다.",
-                )
-            }
-    }
-
-    fun signInNutrition(email: String, password: String) {
-        val state = mutableUiState.value
-        if (state.isNutritionSigningIn || state.isNutritionPublishing) return
-        viewModelScope.launch {
-            mutableUiState.value = mutableUiState.value.copy(isNutritionSigningIn = true, message = null)
-            when (val outcome = nutritionGateway.signIn(email, password)) {
-                is NutritionAuthOutcome.Success -> refreshNutritionConnectionState(
-                    message = "${outcome.email} 계정으로 Nutrition DB에 로그인했습니다.",
-                )
-                is NutritionAuthOutcome.Failure -> mutableUiState.value = mutableUiState.value.copy(
-                    isNutritionSigningIn = false,
-                    message = nutritionFailureMessage(outcome.reason),
-                )
-            }
-        }
-    }
-
-    fun savePriceTraceConnection(url: String, publishableKey: String) {
-        val existing = container.priceTraceSupabaseStore.read()
-        val effectiveKey = publishableKey.trim().ifEmpty { existing.publishableKey }
-        container.priceTraceSupabaseStore.saveConnection(url, effectiveKey)
-            .onSuccess {
-                refreshPriceTraceConnectionState(
-                    message = "PriceTrace connection saved. Nutrition Supabase settings and session remain separate.",
-                )
-            }
-            .onFailure { error ->
-                mutableUiState.value = mutableUiState.value.copy(
-                    message = error.message ?: "PriceTrace connection could not be saved.",
-                )
-            }
-    }
-
-    fun signInPriceTrace(email: String, password: String) {
-        val state = mutableUiState.value
-        if (state.isPriceTraceSigningIn || state.isSubmittingPriceObservation) return
-        viewModelScope.launch {
-            mutableUiState.value = mutableUiState.value.copy(isPriceTraceSigningIn = true, message = null)
-            when (val outcome = priceObservationGateway.signIn(email, password)) {
-                is PriceTraceAuthOutcome.Success -> refreshPriceTraceConnectionState(
-                    message = "${outcome.email} is signed in to PriceTrace.",
-                )
-                is PriceTraceAuthOutcome.Failure -> mutableUiState.value = mutableUiState.value.copy(
-                    isPriceTraceSigningIn = false,
-                    message = priceObservationFailureMessage(outcome.kind),
-                )
-            }
-        }
-    }
-
-    fun saveCashOsConnection(url: String, publishableKey: String) {
-        val existing = container.cashOsSupabaseStore.read()
-        val effectiveKey = publishableKey.trim().ifEmpty { existing.publishableKey }
-        container.cashOsSupabaseStore.saveConnection(url, effectiveKey)
-            .onSuccess {
-                refreshCashOsConnectionState(
-                    message = "CashOS 연결 정보를 저장했습니다. PriceTrace와 별도로 로그인합니다.",
-                )
-            }
-            .onFailure { error ->
-                mutableUiState.value = mutableUiState.value.copy(
-                    message = error.message ?: "CashOS 연결 정보를 저장하지 못했습니다.",
-                )
-            }
-    }
-
-    fun signInCashOs(email: String, password: String) {
-        val state = mutableUiState.value
-        if (state.isCashOsSigningIn || state.isSubmittingCashOsReceipt) return
-        viewModelScope.launch {
-            mutableUiState.value = mutableUiState.value.copy(isCashOsSigningIn = true, message = null)
-            when (val outcome = container.cashOsReceiptGateway.signIn(email, password)) {
-                is CashOsAuthOutcome.Success -> refreshCashOsConnectionState(
-                    message = "${outcome.email} 계정으로 CashOS에 로그인했습니다.",
-                )
-                is CashOsAuthOutcome.Failure -> mutableUiState.value = mutableUiState.value.copy(
-                    isCashOsSigningIn = false,
-                    message = priceObservationFailureMessage(outcome.kind),
-                )
-            }
-        }
-    }
-
-    fun saveEvidenceConnection(url: String, publishableKey: String) {
-        val existing = container.evidenceSupabaseStore.read()
-        val effectiveKey = publishableKey.trim().ifEmpty { existing.publishableKey }
-        container.evidenceSupabaseStore.saveConnection(url, effectiveKey)
-            .onSuccess { refreshEvidenceConnectionState("Evidence Supabase 연결 정보를 저장했습니다.") }
-            .onFailure { error ->
-                mutableUiState.value = mutableUiState.value.copy(
-                    message = error.message ?: "Evidence Supabase 연결 정보를 저장하지 못했습니다.",
-                )
-            }
-    }
-
-    fun signInEvidence(email: String, password: String) {
-        val state = mutableUiState.value
-        if (state.isEvidenceSigningIn) return
-        viewModelScope.launch {
-            mutableUiState.value = state.copy(isEvidenceSigningIn = true, message = null)
-            container.evidenceArchivePort.signIn(email, password)
-                .onSuccess { refreshEvidenceConnectionState("$email 계정으로 Evidence 저장소에 로그인했습니다.") }
-                .onFailure { error ->
-                    mutableUiState.value = mutableUiState.value.copy(
-                        isEvidenceSigningIn = false,
-                        message = error.message ?: "Evidence 로그인에 실패했습니다.",
-                    )
-                }
-        }
-    }
-
     fun loadCashOsLedgerCandidates() {
         val state = mutableUiState.value
         val receipt = state.receipt ?: return
@@ -1850,7 +1698,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.cashOsSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "CashOS에 먼저 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 원장 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         viewModelScope.launch {
@@ -1897,7 +1745,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.cashOsSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "연결 설정에서 CashOS에 먼저 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 원장 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val payload = runCatching { cashOsPayload(receipt) }.getOrElse { error ->
@@ -1994,7 +1842,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.priceTraceSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "연결 설정에서 먼저 PriceTrace에 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 상품 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val documentId = state.currentDocumentId ?: return
@@ -2086,7 +1934,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.priceTraceSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "연결 설정에서 먼저 PriceTrace에 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 상품 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val documentId = state.currentDocumentId ?: return
@@ -2141,7 +1989,7 @@ class ReceiptAppViewModel(
         val receipt = state.receipt ?: return
         if (!state.isCanonicalIngestion || state.isSubmittingCanonicalPriceTrace) return
         if (state.priceTraceSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "연결 설정에서 먼저 PriceTrace에 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 상품 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         if (receipt.document.source.transcriptionStatus != TranscriptionStatus.USER_VERIFIED) {
@@ -2903,7 +2751,7 @@ class ReceiptAppViewModel(
         if (!state.isCanonicalIngestion || state.canonicalNutritionCount <= 0) return
         if (state.isNutritionPublishing) return
         if (state.nutritionSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "연결 설정에서 먼저 Fitness에 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 영양 정보 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val receipt = state.receipt
@@ -2968,7 +2816,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.cashOsSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "연결 설정에서 CashOS에 먼저 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 원장 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val documentId = receipt.document.requireLocalDocumentId()
@@ -3562,10 +3410,14 @@ class ReceiptAppViewModel(
         VerifiedDraftGateFailure.SOURCE_IMAGE_UNREADABLE -> "원본 이미지를 읽을 수 없습니다. 다시 첨부한 뒤 확정하세요."
         null -> ""
     }
-    fun confirmAndPublishNutrition() {
+    fun confirmNutritionLocally() = confirmNutrition(publish = false)
+
+    fun confirmAndPublishNutrition() = confirmNutrition(publish = true)
+
+    private fun confirmNutrition(publish: Boolean) {
         val state = mutableUiState.value
         val currentDraft = state.nutritionDraft ?: return
-        if (state.isNutritionPublishing || state.isNutritionSigningIn) return
+        if (state.isNutritionPublishing) return
         val validation = NutritionLabelValidator.validate(currentDraft)
         if (!validation.isReadyForUpload) {
             mutableUiState.value = state.copy(
@@ -3602,7 +3454,13 @@ class ReceiptAppViewModel(
                 message = null,
             ).copy(isNutritionPublishing = true)
             try {
-                persistNutritionDraftNow(verified, uploadStatus = "pending")
+                persistNutritionDraftNow(verified, uploadStatus = if (publish) "pending" else "local_only")
+                fun finishOnDevice() {
+                    mutableUiState.value = nutritionState(
+                        draft = verified, ocrDocument = state.ocrDocument,
+                        message = "이 기기에 검수 내용을 저장했습니다. 필요한 경우 SOMA에 요약을 보관하세요.",
+                    )
+                }
                 val integratedEnvelope = loadIngestionEnvelope(sessionDocumentId)
                 if (integratedEnvelope != null) {
                     val canonicalRevision = syncCanonicalNutritionRevision(sessionDocumentId, verified)
@@ -3635,6 +3493,7 @@ class ReceiptAppViewModel(
                         )
                         return@launch
                     }
+                    if (!publish) return@launch finishOnDevice()
                     val projection = submitCanonicalProjectionToUi(
                         documentId = sessionDocumentId,
                         projection = IngestionProjection.FITNESS_NUTRITION,
@@ -3677,6 +3536,7 @@ class ReceiptAppViewModel(
                     )
                     return@launch
                 }
+                if (!publish) return@launch finishOnDevice()
                 val idempotencyKey = StableIds.sha256(
                     "fitness-nutrition:v2|$sessionDocumentId|${verified.documentId}|1",
                 )
@@ -4398,7 +4258,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.priceTraceSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "PriceTrace 연결 설정에서 먼저 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 상품 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val payload = runCatching { restaurantPayload(receipt) }.getOrElse { error ->
@@ -4469,7 +4329,7 @@ class ReceiptAppViewModel(
             return
         }
         if (state.priceTraceSignedInEmail == null) {
-            mutableUiState.value = state.copy(message = "PriceTrace 연결 설정에서 먼저 로그인하세요.")
+            mutableUiState.value = state.copy(message = "이전 상품 전송 계정이 없습니다. 기기 기록은 유지됩니다.")
             return
         }
         val documentId = receipt.document.requireLocalDocumentId()
@@ -5119,7 +4979,6 @@ class ReceiptAppViewModel(
             isPreparingScanner = false,
             isImportingPages = false,
             isProcessingOcr = false,
-            isNutritionSigningIn = false,
             isNutritionPublishing = false,
             currentDocumentId = sessionDocumentId,
             receipt = current.receipt.takeIf { isCombinedReceiptNutrition },
@@ -5157,14 +5016,8 @@ class ReceiptAppViewModel(
             currentDocumentId = currentDocumentId,
             message = message,
             possibleDuplicatePageIds = possibleDuplicatePageIds,
-            nutritionSupabaseUrl = config.url,
-            isNutritionPublishableKeyConfigured = config.publishableKey.isNotBlank(),
             nutritionSignedInEmail = config.email.takeIf { config.isSignedIn },
-            priceTraceSupabaseUrl = priceTraceConfig.url,
-            isPriceTracePublishableKeyConfigured = priceTraceConfig.publishableKey.isNotBlank(),
             priceTraceSignedInEmail = priceTraceConfig.email.takeIf { priceTraceConfig.isSignedIn },
-            cashOsSupabaseUrl = cashOsConfig.url,
-            isCashOsPublishableKeyConfigured = cashOsConfig.publishableKey.isNotBlank(),
             cashOsSignedInEmail = cashOsConfig.email.takeIf { cashOsConfig.isSignedIn },
         )
     }
@@ -5172,10 +5025,7 @@ class ReceiptAppViewModel(
     private fun refreshNutritionConnectionState(message: String? = mutableUiState.value.message) {
         val config = nutritionSupabaseStore.read()
         mutableUiState.value = mutableUiState.value.copy(
-            isNutritionSigningIn = false,
             correctionProvider = correctionSuggester.provider,
-            nutritionSupabaseUrl = config.url,
-            isNutritionPublishableKeyConfigured = config.publishableKey.isNotBlank(),
             nutritionSignedInEmail = config.email.takeIf { config.isSignedIn },
             message = message,
         )
@@ -5184,9 +5034,6 @@ class ReceiptAppViewModel(
     private fun refreshPriceTraceConnectionState(message: String? = mutableUiState.value.message) {
         val config = container.priceTraceSupabaseStore.read()
         mutableUiState.value = mutableUiState.value.copy(
-            isPriceTraceSigningIn = false,
-            priceTraceSupabaseUrl = config.url,
-            isPriceTracePublishableKeyConfigured = config.publishableKey.isNotBlank(),
             priceTraceSignedInEmail = config.email.takeIf { config.isSignedIn },
             message = message,
         )
@@ -5195,9 +5042,6 @@ class ReceiptAppViewModel(
     private fun refreshCashOsConnectionState(message: String? = mutableUiState.value.message) {
         val config = container.cashOsSupabaseStore.read()
         mutableUiState.value = mutableUiState.value.copy(
-            isCashOsSigningIn = false,
-            cashOsSupabaseUrl = config.url,
-            isCashOsPublishableKeyConfigured = config.publishableKey.isNotBlank(),
             cashOsSignedInEmail = config.email.takeIf { config.isSignedIn },
             message = message,
         )
@@ -5206,9 +5050,6 @@ class ReceiptAppViewModel(
     private fun refreshEvidenceConnectionState(message: String? = mutableUiState.value.message) {
         val config = container.evidenceSupabaseStore.read()
         mutableUiState.value = mutableUiState.value.copy(
-            isEvidenceSigningIn = false,
-            evidenceSupabaseUrl = config.url,
-            isEvidencePublishableKeyConfigured = config.isConnectionConfigured,
             evidenceSignedInEmail = config.email.takeIf { config.isSignedIn },
             message = message,
         )
@@ -5598,9 +5439,9 @@ class ReceiptAppViewModel(
 
     private fun priceObservationFailureMessage(kind: PriceObservationFailureKind): String = when (kind) {
         PriceObservationFailureKind.NOT_CONFIGURED ->
-            "PriceTrace URL/key and an authenticated PriceTrace session are required."
+            "이전 상품 전송 계정을 사용할 수 없습니다. 기기 기록은 유지됩니다."
         PriceObservationFailureKind.AUTHENTICATION ->
-            "PriceTrace authentication failed or expired. Sign in again; this item was not retried automatically."
+            "이전 상품 전송 세션이 만료됐습니다. 이번 항목은 자동 재전송하지 않습니다."
         PriceObservationFailureKind.INVALID_SELECTION ->
             "The selected store or catalog product is not an approved PriceTrace identity. Review the selection."
         PriceObservationFailureKind.IDEMPOTENCY_MISMATCH ->
@@ -5630,9 +5471,9 @@ class ReceiptAppViewModel(
 
     private fun nutritionFailureMessage(reason: NutritionGatewayFailure): String = when (reason) {
         NutritionGatewayFailure.NOT_CONFIGURED ->
-            "Nutrition Supabase 연결 정보를 저장하고 Fitness 계정으로 로그인하세요."
+            "이전 영양 정보 전송 세션이 없습니다. 검수한 요약을 SOMA에 보관할 수 있습니다."
         NutritionGatewayFailure.AUTHENTICATION ->
-            "Nutrition DB 인증이 만료되었거나 로그인 정보가 올바르지 않습니다. 다시 로그인하세요."
+            "이전 영양 정보 전송 세션이 만료됐습니다. 기기 기록은 유지됩니다."
         NutritionGatewayFailure.RATE_LIMITED ->
             "Nutrition DB 요청 한도에 도달했습니다. 잠시 후 다시 시도하세요."
         NutritionGatewayFailure.NETWORK ->

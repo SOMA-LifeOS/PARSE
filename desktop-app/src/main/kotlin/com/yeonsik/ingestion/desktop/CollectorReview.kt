@@ -1202,6 +1202,6 @@ private fun suggestedRecovery(message: String): String = when {
     message.contains("unsupported", ignoreCase = true) || message.contains("유효하지", ignoreCase = true) ->
         "지원되는 .yeonsik 파일인지 확인하고 해당 항목만 다시 가져오세요."
     message.contains("인증", ignoreCase = true) || message.contains("auth", ignoreCase = true) ->
-        "연결 설정과 로그인 상태를 확인한 뒤 다시 시도하세요."
+        "이전 전송 계정을 사용할 수 없습니다. 검수 기록은 기기에 남습니다."
     else -> "메시지의 원인을 확인하고 필요한 값을 수정한 뒤 다시 시도하세요."
 }

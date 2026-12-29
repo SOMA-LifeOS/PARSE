@@ -121,9 +121,9 @@ internal class SomaApi(
         return (row["unchanged"] as? JsonPrimitive)?.booleanOrNull ?: invalidResponse()
     }
 
-    fun reviews(session: Session, cursor: String?): ReviewPage {
+    fun reviews(session: Session, cursor: String?, archived: Boolean): ReviewPage {
         val response = request(Endpoint.REVIEWS, session) {
-            put("kind", "review")
+            put("kind", if (archived) "document" else "review")
             put("limit", PAGE_SIZE)
             if (cursor != null) put("after", cursor)
         }
@@ -138,7 +138,7 @@ internal class SomaApi(
             if ((row["deleted"] as? JsonPrimitive)?.booleanOrNull != false) return@mapNotNull null
             val at = row.value("eventTime")?.let(Instant::parse) ?: return@mapNotNull null
             val body = row["body"] as? JsonObject ?: return@mapNotNull null
-            ReviewPreview.read(at, body)
+            if (archived) ReviewPreview.archived(at, body) else ReviewPreview.read(at, body)
         }
         return ReviewPage(items, lastKey.takeIf { rows.size == PAGE_SIZE })
     }

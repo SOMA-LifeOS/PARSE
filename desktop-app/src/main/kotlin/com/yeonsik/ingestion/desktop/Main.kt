@@ -19,10 +19,6 @@ import java.awt.event.ComponentEvent
 import java.awt.event.WindowStateListener
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
 
 fun main() = application {
     val controller = remember { DesktopIngestionController() }
@@ -76,10 +72,7 @@ fun main() = application {
             onDispose { window.removeComponentListener(listener); window.removeWindowStateListener(stateListener) }
         }
         CollectorTheme {
-            Column(Modifier.fillMaxSize()) {
-                TextButton({ informationOpen = true }) { Text("정보 보관함 · 모든 형식의 원문과 확장 기록") }
-                Box(Modifier.weight(1f)) { YeonsikCollectorApp(controller, batchCoordinator) }
-            }
+            DesktopAccount(controller, batchCoordinator) { informationOpen = true }
             closeError?.let { message ->
                 AlertDialog(onDismissRequest = { closeError = null }, title = { Text("입력을 보호하고 있습니다") },
                     text = { Text(message) },

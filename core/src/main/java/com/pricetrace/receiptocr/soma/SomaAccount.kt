@@ -30,6 +30,7 @@ data class AccountState(
     val codeExpires: Instant? = null,
     val draft: ReviewPreview? = null,
     val reviews: List<ReviewPreview> = emptyList(),
+    val archived: Boolean = false,
     val more: Boolean = false,
 ) {
     val settingsTitle get() = if (member == null && !expired && !offline) "SOMA 로그인" else "SOMA 계정 관리"
@@ -303,15 +304,17 @@ class SomaAccount internal constructor(
         }
     }
 
-    fun reviews(next: Boolean = false) {
+    fun reviews(next: Boolean = false, archived: Boolean = ui.archived) {
         if (ui.busy || ui.page !in setOf(AccountPage.ACCOUNT, AccountPage.REVIEWS)) return
+        if (next && ui.archived != archived) return
         val active = session ?: return
         val after = if (next) cursor ?: return else null
-        submit({ api.reviews(active, after) }) { result ->
+        submit({ api.reviews(active, after, archived) }) { result ->
             val previous = if (next) ui.reviews else emptyList()
             switch(AccountPage.REVIEWS)
             cursor = result.next
-            ui = ui.copy(reviews = (previous + result.items).sortedByDescending { it.eventTime }, more = cursor != null)
+            ui = ui.copy(reviews = (previous + result.items).sortedByDescending { it.eventTime },
+                archived = archived, more = cursor != null)
         }
     }
 }

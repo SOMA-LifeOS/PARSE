@@ -147,6 +147,24 @@ class ReviewPreview private constructor(
     val facts: List<String>,
 ) {
     companion object {
+        internal fun archived(at: Instant, body: JsonObject): ReviewPreview? {
+            if (body.value("schema") != "parse.archive.v1") return null
+            val title = when (body.value("type")) {
+                "restaurant" -> "음식점"
+                "packaged_product" -> "포장 상품"
+                "restaurant_purchase" -> "외식 내역"
+                "purchase" -> "구매 내역"
+                else -> return null
+            }
+            val counts = listOf(
+                "evidenceCount" to "증빙", "revisionCount" to "문서 버전", "verificationCount" to "확인 이력",
+            ).map { (key, label) ->
+                val count = (body[key] as? JsonPrimitive)?.content?.toIntOrNull()?.takeIf { it >= 0 } ?: return null
+                "$label ${count}건"
+            }
+            return ReviewPreview(at, title, listOf(counts.joinToString(" · ")))
+        }
+
         internal fun read(at: Instant, body: JsonObject): ReviewPreview? {
             if (body.value("schema") != SCHEMA ||
                 (body["verified"] as? JsonPrimitive)?.booleanOrNull != true

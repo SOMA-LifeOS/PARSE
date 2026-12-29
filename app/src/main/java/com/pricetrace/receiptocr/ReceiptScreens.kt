@@ -1,5 +1,9 @@
 package com.pricetrace.receiptocr
 
+import com.pricetrace.receiptocr.soma.AccountEntry
+import com.pricetrace.receiptocr.soma.ReviewEntry
+import com.pricetrace.receiptocr.soma.VerifiedReview
+
 import com.pricetrace.receiptscanner.ingestion.destination
 import com.pricetrace.receiptscanner.ingestion.contentLabel
 import com.pricetrace.receiptscanner.ingestion.CanonicalProjectionPlanner
@@ -232,18 +236,11 @@ fun ReceiptOcrContent(
     onNutritionBasisAmountChanged: (String) -> Unit = {},
     onNutritionBasisUnitChanged: (String) -> Unit = {},
     onNutritionValueChanged: (NutritionField, String) -> Unit = { _, _ -> },
-    onSaveNutritionConnection: (String, String) -> Unit = { _, _ -> },
-    onSignInNutrition: (String, String) -> Unit = { _, _ -> },
+    onConfirmNutritionLocally: () -> Unit = {},
     onConfirmAndPublishNutrition: () -> Unit = {},
     onRequestNutritionAiCorrections: () -> Unit = {},
     onApplyNutritionAiCorrection: (String) -> Unit = {},
     onDismissNutritionAiCorrection: (String) -> Unit = {},
-    onSavePriceTraceConnection: (String, String) -> Unit = { _, _ -> },
-    onSignInPriceTrace: (String, String) -> Unit = { _, _ -> },
-    onSaveCashOsConnection: (String, String) -> Unit = { _, _ -> },
-    onSignInCashOs: (String, String) -> Unit = { _, _ -> },
-    onSaveEvidenceConnection: (String, String) -> Unit = { _, _ -> },
-    onSignInEvidence: (String, String) -> Unit = { _, _ -> },
     onLoadCashOsLedgerCandidates: () -> Unit = {},
     onSelectCashOsLedgerEntry: (String) -> Unit = {},
     onSubmitCashOsReceipt: () -> Unit = {},
@@ -447,6 +444,18 @@ fun ReceiptOcrContent(
             if (uiState.receipt != null && uiState.screen in setOf(AppScreen.FIELD_REVIEW, AppScreen.JSON_PREVIEW, AppScreen.RECONCILIATION)) {
                 OutlinedButton(onClick = onOpenCarePlaces, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) { Text("이 영수증의 병원·약국 등록") }
             }
+            if (uiState.screen == AppScreen.JSON_PREVIEW) {
+                ReviewEntry(VerifiedReview.receipt(uiState.receipt, uiState.reviewedAt),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+            }
+            if (uiState.screen == AppScreen.CANONICAL_JSON_VALIDATOR) {
+                val checked = canonicalJsonValidatorState
+                val candidate = remember(checked.session, checked.envelope, checked.busy, checked.reviewFieldErrors) {
+                    VerifiedReview.document(checked.session, checked.envelope,
+                        hasPendingChanges = checked.busy || checked.reviewFieldErrors.isNotEmpty())
+                }
+                ReviewEntry(candidate, Modifier.fillMaxWidth().padding(horizontal = 20.dp))
+            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
             when (uiState.screen) {
                 AppScreen.SESSION_LIST -> SessionListScreen(
@@ -542,33 +551,9 @@ fun ReceiptOcrContent(
                 AppScreen.API_SETTINGS -> ApiSettingsScreen(
                     onShowAdvanced = { advancedOpen = true },
                     provider = uiState.correctionProvider,
-                    supabaseUrl = uiState.nutritionSupabaseUrl,
-                    isPublishableKeyConfigured = uiState.isNutritionPublishableKeyConfigured,
-                    signedInEmail = uiState.nutritionSignedInEmail,
-                    isSigningIn = uiState.isNutritionSigningIn,
                     onBack = onBack,
                     onSaveGeminiApiKey = onSaveGeminiApiKey,
                     onClearGeminiApiKey = onClearGeminiApiKey,
-                    onSaveNutritionConnection = onSaveNutritionConnection,
-                    onSignInNutrition = onSignInNutrition,
-                    priceTraceUrl = uiState.priceTraceSupabaseUrl,
-                    isPriceTracePublishableKeyConfigured = uiState.isPriceTracePublishableKeyConfigured,
-                    priceTraceSignedInEmail = uiState.priceTraceSignedInEmail,
-                    isPriceTraceSigningIn = uiState.isPriceTraceSigningIn,
-                    onSavePriceTraceConnection = onSavePriceTraceConnection,
-                    onSignInPriceTrace = onSignInPriceTrace,
-                    cashOsUrl = uiState.cashOsSupabaseUrl,
-                    isCashOsPublishableKeyConfigured = uiState.isCashOsPublishableKeyConfigured,
-                    cashOsSignedInEmail = uiState.cashOsSignedInEmail,
-                    isCashOsSigningIn = uiState.isCashOsSigningIn,
-                    onSaveCashOsConnection = onSaveCashOsConnection,
-                    onSignInCashOs = onSignInCashOs,
-                    evidenceUrl = uiState.evidenceSupabaseUrl,
-                    isEvidencePublishableKeyConfigured = uiState.isEvidencePublishableKeyConfigured,
-                    evidenceSignedInEmail = uiState.evidenceSignedInEmail,
-                    isEvidenceSigningIn = uiState.isEvidenceSigningIn,
-                    onSaveEvidenceConnection = onSaveEvidenceConnection,
-                    onSignInEvidence = onSignInEvidence,
                 )
                 AppScreen.IMAGE_CONFIRM -> ImageConfirmationScreen(
                     workflow = uiState.selectedWorkflow,
@@ -788,10 +773,7 @@ fun ReceiptOcrContent(
                         validationErrors = uiState.nutritionValidationErrors,
                         pages = pages,
                         resolvePageFile = resolvePageFile,
-                        supabaseUrl = uiState.nutritionSupabaseUrl,
-                        isPublishableKeyConfigured = uiState.isNutritionPublishableKeyConfigured,
                         signedInEmail = uiState.nutritionSignedInEmail,
-                        isSigningIn = uiState.isNutritionSigningIn,
                         isPublishing = uiState.isNutritionPublishing,
                         isCanonicalReview = uiState.isCanonicalIngestion,
                         productFacts = uiState.canonicalNutritionArtifacts.filterIsInstance<IngestionNutrition.ProductLabel>()
@@ -814,8 +796,7 @@ fun ReceiptOcrContent(
                         onBasisAmountChanged = onNutritionBasisAmountChanged,
                         onBasisUnitChanged = onNutritionBasisUnitChanged,
                         onValueChanged = onNutritionValueChanged,
-                        onSaveConnection = onSaveNutritionConnection,
-                        onSignIn = onSignInNutrition,
+                        onConfirmLocally = onConfirmNutritionLocally,
                         onConfirmAndPublish = onConfirmAndPublishNutrition,
                         onConfirmCanonicalReview = onConfirmCanonicalNutritionReview,
                         aiProvider = uiState.nutritionAiProvider,
@@ -1894,7 +1875,7 @@ private fun MerchantCandidateReviewScreen(
             }
             Text(
                 when {
-                    signedInEmail == null -> "PriceTrace 연결 설정에서 로그인 후 제출할 수 있습니다."
+                    signedInEmail == null -> "이전 상품 전송 세션을 사용할 수 없습니다. 검수 내용은 기기에 남습니다."
                     submittedCandidateId != null -> "제출 완료 · " + submittedCandidateId
                     lastError != null -> "재시도 필요 · " + lastError
                     verified -> "검수 완료 상태입니다. 제출 버튼을 눌러 서버 candidate RPC를 호출하세요."
@@ -2000,7 +1981,7 @@ private fun ProductCandidateReviewScreen(
             }
             Text(
                 when {
-                    signedInEmail == null -> "PriceTrace 연결 설정에서 로그인 후 제출할 수 있습니다."
+                    signedInEmail == null -> "이전 상품 전송 세션을 사용할 수 없습니다. 검수 내용은 기기에 남습니다."
                     submittedCandidateId != null -> "제출 완료 · $submittedCandidateId"
                     lastError != null -> "재시도 필요 · $lastError"
                     allVerified -> "상품 정보 확인을 완료했습니다. 전송 버튼으로 보낼 수 있습니다."
@@ -2086,33 +2067,9 @@ private fun RowScope.WorkflowChoice(
 private fun ApiSettingsScreen(
     onShowAdvanced: () -> Unit,
     provider: ReceiptCorrectionProvider?,
-    supabaseUrl: String,
-    isPublishableKeyConfigured: Boolean,
-    signedInEmail: String?,
-    isSigningIn: Boolean,
     onBack: () -> Unit,
     onSaveGeminiApiKey: (String) -> Unit,
     onClearGeminiApiKey: () -> Unit,
-    onSaveNutritionConnection: (String, String) -> Unit,
-    onSignInNutrition: (String, String) -> Unit,
-    priceTraceUrl: String,
-    isPriceTracePublishableKeyConfigured: Boolean,
-    priceTraceSignedInEmail: String?,
-    isPriceTraceSigningIn: Boolean,
-    onSavePriceTraceConnection: (String, String) -> Unit,
-    onSignInPriceTrace: (String, String) -> Unit,
-    cashOsUrl: String,
-    isCashOsPublishableKeyConfigured: Boolean,
-    cashOsSignedInEmail: String?,
-    isCashOsSigningIn: Boolean,
-    onSaveCashOsConnection: (String, String) -> Unit,
-    onSignInCashOs: (String, String) -> Unit,
-    evidenceUrl: String,
-    isEvidencePublishableKeyConfigured: Boolean,
-    evidenceSignedInEmail: String?,
-    isEvidenceSigningIn: Boolean,
-    onSaveEvidenceConnection: (String, String) -> Unit,
-    onSignInEvidence: (String, String) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("api_settings"),
@@ -2120,72 +2077,21 @@ private fun ApiSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
-            ScreenHeader(
-                "연결 설정",
-                "AI 교정과 분리된 서비스 로그인 세션을 각각 관리합니다.",
-                onBack,
+            ScreenHeader("설정", "계정과 검수 환경을 관리합니다.", onBack)
+        }
+        item { AccountEntry(Modifier.fillMaxWidth()) }
+        item {
+            GeminiApiSettingsCard(
+                provider = provider,
+                isBusy = false,
+                onSaveApiKey = onSaveGeminiApiKey,
+                onClearApiKey = onClearGeminiApiKey,
             )
         }
         item {
             OutlinedButton(onClick = onShowAdvanced, modifier = Modifier.fillMaxWidth().testTag("advanced_tools_button")) {
                 Text("고급 도구")
             }
-        }
-        item {
-            GeminiApiSettingsCard(
-                provider = provider,
-                isBusy = isSigningIn,
-                onSaveApiKey = onSaveGeminiApiKey,
-                onClearApiKey = onClearGeminiApiKey,
-            )
-        }
-        item {
-            EvidenceConnectionCard(
-                supabaseUrl = evidenceUrl,
-                isPublishableKeyConfigured = isEvidencePublishableKeyConfigured,
-                signedInEmail = evidenceSignedInEmail,
-                isSigningIn = isEvidenceSigningIn,
-                onSaveConnection = onSaveEvidenceConnection,
-                onSignIn = onSignInEvidence,
-            )
-        }
-        item {
-            NutritionConnectionCard(
-                supabaseUrl = supabaseUrl,
-                isPublishableKeyConfigured = isPublishableKeyConfigured,
-                signedInEmail = signedInEmail,
-                isSigningIn = isSigningIn,
-                isPublishing = false,
-                onSaveConnection = onSaveNutritionConnection,
-                onSignIn = onSignInNutrition,
-            )
-        }
-        item {
-            PriceTraceConnectionCard(
-                supabaseUrl = priceTraceUrl,
-                isPublishableKeyConfigured = isPriceTracePublishableKeyConfigured,
-                signedInEmail = priceTraceSignedInEmail,
-                isSigningIn = isPriceTraceSigningIn,
-                onSaveConnection = onSavePriceTraceConnection,
-                onSignIn = onSignInPriceTrace,
-            )
-        }
-        item {
-            CashOsConnectionCard(
-                supabaseUrl = cashOsUrl,
-                isPublishableKeyConfigured = isCashOsPublishableKeyConfigured,
-                signedInEmail = cashOsSignedInEmail,
-                isSigningIn = isCashOsSigningIn,
-                onSaveConnection = onSaveCashOsConnection,
-                onSignIn = onSignInCashOs,
-            )
-        }
-        item {
-            Text(
-                "API 키는 화면에 다시 표시하지 않으며, Supabase는 publishable/anon key와 로그인한 사용자 토큰으로만 호출합니다.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
         }
     }
 }
@@ -2251,318 +2157,6 @@ private fun GeminiApiSettingsCard(
     }
 }
 
-@Composable
-private fun EvidenceConnectionCard(
-    supabaseUrl: String,
-    isPublishableKeyConfigured: Boolean,
-    signedInEmail: String?,
-    isSigningIn: Boolean,
-    onSaveConnection: (String, String) -> Unit,
-    onSignIn: (String, String) -> Unit,
-) {
-    var connectionUrl by remember(supabaseUrl) { mutableStateOf(supabaseUrl) }
-    var publishableKey by remember { mutableStateOf(BuildConfig.DEFAULT_EVIDENCE_SUPABASE_PUBLISHABLE_KEY) }
-    var email by remember(signedInEmail) { mutableStateOf(signedInEmail.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    Card {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Evidence 원본 보존 연결", fontWeight = FontWeight.SemiBold)
-            Text(
-                "Downstream DB와 분리된 private bucket입니다. publishable key와 로그인 세션만 사용하고 비밀번호는 저장하지 않습니다.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = connectionUrl,
-                onValueChange = { connectionUrl = it },
-                label = { Text("Evidence Supabase URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("evidence_supabase_url"),
-            )
-            OutlinedTextField(
-                value = publishableKey,
-                onValueChange = { publishableKey = it },
-                label = { Text("Evidence publishable key") },
-                placeholder = { Text(if (isPublishableKeyConfigured) "저장됨 — 변경할 때만 입력" else "publishable key 입력") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("evidence_publishable_key"),
-            )
-            OutlinedButton(
-                onClick = { onSaveConnection(connectionUrl, publishableKey) },
-                enabled = connectionUrl.isNotBlank() &&
-                    (publishableKey.isNotBlank() || isPublishableKeyConfigured) && !isSigningIn,
-                modifier = Modifier.fillMaxWidth().testTag("save_evidence_connection"),
-            ) { Text("Evidence 연결 정보 저장") }
-            if (signedInEmail == null) {
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Evidence 계정 이메일") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("evidence_email"),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("비밀번호 (저장하지 않음)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("evidence_password"),
-                )
-                Button(
-                    onClick = { onSignIn(email, password) },
-                    enabled = isPublishableKeyConfigured && email.isNotBlank() && password.isNotBlank() && !isSigningIn,
-                    modifier = Modifier.fillMaxWidth().testTag("evidence_sign_in"),
-                ) {
-                    if (isSigningIn) BusyIndicator()
-                    Text("Evidence 계정 로그인")
-                }
-            } else {
-                Text("로그인됨 · $signedInEmail", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun NutritionConnectionCard(
-    supabaseUrl: String,
-    isPublishableKeyConfigured: Boolean,
-    signedInEmail: String?,
-    isSigningIn: Boolean,
-    isPublishing: Boolean,
-    onSaveConnection: (String, String) -> Unit,
-    onSignIn: (String, String) -> Unit,
-) {
-    var connectionUrl by remember(supabaseUrl) { mutableStateOf(supabaseUrl) }
-    var publishableKey by remember { mutableStateOf(BuildConfig.DEFAULT_NUTRITION_SUPABASE_PUBLISHABLE_KEY) }
-    var email by remember(signedInEmail) {
-        mutableStateOf(signedInEmail.orEmpty().ifBlank { BuildConfig.DEFAULT_NUTRITION_EMAIL })
-    }
-    var password by remember { mutableStateOf(BuildConfig.DEFAULT_NUTRITION_PASSWORD) }
-    val isBusy = isSigningIn || isPublishing
-
-    Card {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Fitness Nutrition DB 연결", fontWeight = FontWeight.SemiBold)
-            Text(
-                "서비스 역할 키는 사용하지 않습니다. publishable/anon key와 로그인한 사용자 토큰으로 본인 소유 private 식품만 저장합니다.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            OutlinedTextField(
-                value = connectionUrl,
-                onValueChange = { connectionUrl = it },
-                label = { Text("Nutrition Supabase URL") },
-                placeholder = { Text("https://<project>.supabase.co") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("nutrition_supabase_url"),
-            )
-            OutlinedTextField(
-                value = publishableKey,
-                onValueChange = { publishableKey = it },
-                label = { Text("publishable/anon key") },
-                placeholder = {
-                    Text(if (isPublishableKeyConfigured) "저장됨 — 변경할 때만 입력" else "런타임에 입력")
-                },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("nutrition_publishable_key"),
-            )
-            OutlinedButton(
-                onClick = { onSaveConnection(connectionUrl, publishableKey) },
-                enabled = connectionUrl.isNotBlank() &&
-                    (publishableKey.isNotBlank() || isPublishableKeyConfigured) &&
-                    !isBusy,
-                modifier = Modifier.fillMaxWidth().testTag("save_nutrition_connection"),
-            ) { Text("연결 정보 저장") }
-            if (signedInEmail == null) {
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("Fitness 계정 이메일") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.fillMaxWidth().testTag("nutrition_email"),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("비밀번호 (저장하지 않음)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("nutrition_password"),
-                )
-                Button(
-                    onClick = { onSignIn(email, password) },
-                    enabled = isPublishableKeyConfigured && email.isNotBlank() && password.isNotBlank() && !isBusy,
-                    modifier = Modifier.fillMaxWidth().testTag("nutrition_sign_in"),
-                ) {
-                    if (isSigningIn) BusyIndicator()
-                    Text("Fitness 계정 로그인")
-                }
-            } else {
-                Text("로그인: $signedInEmail", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PriceTraceConnectionCard(
-    supabaseUrl: String,
-    isPublishableKeyConfigured: Boolean,
-    signedInEmail: String?,
-    isSigningIn: Boolean,
-    onSaveConnection: (String, String) -> Unit,
-    onSignIn: (String, String) -> Unit,
-) {
-    var connectionUrl by remember(supabaseUrl) { mutableStateOf(supabaseUrl) }
-    var publishableKey by remember {
-        mutableStateOf(BuildConfig.DEFAULT_PRICETRACE_SUPABASE_PUBLISHABLE_KEY)
-    }
-    var email by remember(signedInEmail) { mutableStateOf(signedInEmail.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    Card {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("PriceTrace 가격 관측 연결", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Fitness Nutrition과 분리된 연결입니다. publishable key와 로그인한 사용자 세션만 사용하며 service_role/secret key는 거부합니다.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedTextField(
-                value = connectionUrl,
-                onValueChange = { connectionUrl = it },
-                label = { Text("PriceTrace Supabase URL") },
-                placeholder = { Text("https://bpyvvcmdvgpwjrprkmtq.supabase.co") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("pricetrace_supabase_url"),
-            )
-            OutlinedTextField(
-                value = publishableKey,
-                onValueChange = { publishableKey = it },
-                label = { Text("PriceTrace publishable key") },
-                placeholder = {
-                    Text(if (isPublishableKeyConfigured) "저장됨 — 변경할 때만 입력" else "publishable key 입력")
-                },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("pricetrace_publishable_key"),
-            )
-            OutlinedButton(
-                onClick = { onSaveConnection(connectionUrl, publishableKey) },
-                enabled = connectionUrl.isNotBlank() &&
-                    (publishableKey.isNotBlank() || isPublishableKeyConfigured) &&
-                    !isSigningIn,
-                modifier = Modifier.fillMaxWidth().testTag("save_pricetrace_connection"),
-            ) { Text("PriceTrace 연결 정보 저장") }
-            if (signedInEmail == null) {
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("PriceTrace 계정 이메일") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.fillMaxWidth().testTag("pricetrace_email"),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("비밀번호 (저장하지 않음)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("pricetrace_password"),
-                )
-                Button(
-                    onClick = { onSignIn(email, password) },
-                    enabled = isPublishableKeyConfigured && email.isNotBlank() && password.isNotBlank() && !isSigningIn,
-                    modifier = Modifier.fillMaxWidth().testTag("pricetrace_sign_in"),
-                ) {
-                    if (isSigningIn) BusyIndicator()
-                    Text("PriceTrace 계정 로그인")
-                }
-            } else {
-                Text("로그인됨 · $signedInEmail", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun CashOsConnectionCard(
-    supabaseUrl: String,
-    isPublishableKeyConfigured: Boolean,
-    signedInEmail: String?,
-    isSigningIn: Boolean,
-    onSaveConnection: (String, String) -> Unit,
-    onSignIn: (String, String) -> Unit,
-) {
-    var connectionUrl by remember(supabaseUrl) { mutableStateOf(supabaseUrl) }
-    var publishableKey by remember { mutableStateOf(BuildConfig.DEFAULT_CASHOS_SUPABASE_PUBLISHABLE_KEY) }
-    var email by remember(signedInEmail) { mutableStateOf(signedInEmail.orEmpty()) }
-    var password by remember { mutableStateOf("") }
-    Card {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("CashOS 소비 원장 연결", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "PriceTrace와 분리된 publishable key와 암호화된 CashOS 로그인 세션만 사용합니다. 원본 이미지·OCR 원문·결제 reference는 전송하지 않습니다.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall,
-            )
-            OutlinedTextField(
-                value = connectionUrl,
-                onValueChange = { connectionUrl = it },
-                label = { Text("CashOS Supabase URL") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("cashos_supabase_url"),
-            )
-            OutlinedTextField(
-                value = publishableKey,
-                onValueChange = { publishableKey = it },
-                label = { Text("CashOS publishable key") },
-                placeholder = { Text(if (isPublishableKeyConfigured) "저장됨 — 변경할 때만 입력" else "publishable key 입력") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("cashos_publishable_key"),
-            )
-            OutlinedButton(
-                onClick = { onSaveConnection(connectionUrl, publishableKey) },
-                enabled = connectionUrl.isNotBlank() && (publishableKey.isNotBlank() || isPublishableKeyConfigured) && !isSigningIn,
-                modifier = Modifier.fillMaxWidth().testTag("save_cashos_connection"),
-            ) { Text("CashOS 연결 정보 저장") }
-            if (signedInEmail == null) {
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it },
-                    label = { Text("CashOS 계정 이메일") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                    modifier = Modifier.fillMaxWidth().testTag("cashos_email"),
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("비밀번호 (저장하지 않음)") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("cashos_password"),
-                )
-                Button(
-                    onClick = { onSignIn(email, password) },
-                    enabled = isPublishableKeyConfigured && email.isNotBlank() && password.isNotBlank() && !isSigningIn,
-                    modifier = Modifier.fillMaxWidth().testTag("cashos_sign_in"),
-                ) {
-                    if (isSigningIn) BusyIndicator()
-                    Text("CashOS 계정 로그인")
-                }
-            } else {
-                Text("로그인됨 · $signedInEmail", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
 @Composable
 internal fun SessionCard(session: ReceiptSession, onClick: () -> Unit, onDelete: () -> Unit) {
     var showDeleteConfirmation by remember { mutableStateOf(false) }
@@ -3070,10 +2664,7 @@ private fun NutritionReviewScreen(
     validationErrors: List<String>,
     pages: List<ReceiptPage>,
     resolvePageFile: (String) -> File,
-    supabaseUrl: String,
-    isPublishableKeyConfigured: Boolean,
     signedInEmail: String?,
-    isSigningIn: Boolean,
     isPublishing: Boolean,
     isCanonicalReview: Boolean = false,
     productFacts: List<ProductFactReview> = emptyList(),
@@ -3089,8 +2680,7 @@ private fun NutritionReviewScreen(
     onBasisAmountChanged: (String) -> Unit,
     onBasisUnitChanged: (String) -> Unit,
     onValueChanged: (NutritionField, String) -> Unit,
-    onSaveConnection: (String, String) -> Unit,
-    onSignIn: (String, String) -> Unit,
+    onConfirmLocally: () -> Unit,
     onConfirmAndPublish: () -> Unit,
     onConfirmCanonicalReview: () -> Unit = {},
     aiProvider: ReceiptCorrectionProvider?,
@@ -3283,34 +2873,29 @@ private fun NutritionReviewScreen(
                 }
             }
         }
-        if (!isCanonicalReview) item {
-            NutritionConnectionCard(
-                supabaseUrl = supabaseUrl,
-                isPublishableKeyConfigured = isPublishableKeyConfigured,
-                signedInEmail = signedInEmail,
-                isSigningIn = isSigningIn,
-                isPublishing = isPublishing,
-                onSaveConnection = onSaveConnection,
-                onSignIn = onSignIn,
-            )
-        }
         item {
-            if (!isCanonicalReview) Text("보낼 곳 · Fitness\n보낼 내용 · 상품명과 검수한 영양성분. 이 버튼은 검수를 확정한 뒤 바로 전송합니다.", modifier = Modifier.testTag("nutrition_delivery_summary"))
+            val ready = validationErrors.isEmpty() && productFacts.none { it.status == ProductFactStatus.CONFLICT } &&
+                !isPublishing && !isAiLoading
+            val verified = draft.status.wireValue == "user_verified"
             Button(
-                onClick = if (isCanonicalReview) onConfirmCanonicalReview else onConfirmAndPublish,
-                enabled = validationErrors.isEmpty() && productFacts.none { it.status == ProductFactStatus.CONFLICT } && (isCanonicalReview || signedInEmail != null) &&
-                    !isSigningIn && !isPublishing,
-                modifier = Modifier.fillMaxWidth().testTag("confirm_publish_nutrition"),
+                onClick = if (isCanonicalReview) onConfirmCanonicalReview else onConfirmLocally,
+                enabled = ready && !verified,
+                modifier = Modifier.fillMaxWidth().testTag(if (isCanonicalReview) "confirm_publish_nutrition" else "confirm_local_nutrition"),
             ) {
                 if (isPublishing) BusyIndicator()
-                Text(
-                    when {
-                        isCanonicalReview && draft.status.wireValue == "user_verified" -> "검수 완료 · Fitness 저장은 다음 단계"
-                        isCanonicalReview -> "검수 확정"
-                        draft.status.wireValue == "user_verified" -> "검수 확정하고 Fitness에 보내기"
-                        else -> "검수 확정하고 Fitness에 보내기"
-                    },
-                )
+                Text(if (verified) "검수 완료" else if (isCanonicalReview) "검수 확정" else "검수 확정하고 기기에 저장")
+            }
+            if (!isCanonicalReview && verified && !isPublishing) {
+                ReviewEntry(VerifiedReview.nutrition(draft), Modifier.fillMaxWidth().padding(top = 10.dp))
+            }
+            if (!isCanonicalReview && signedInEmail != null) {
+                Text("보낼 곳 · Fitness · $signedInEmail\n확인한 영양 정보를 이전에 연결한 계정으로 전송합니다.",
+                    modifier = Modifier.padding(top = 16.dp).testTag("nutrition_delivery_summary"))
+                OutlinedButton(
+                    onClick = onConfirmAndPublish,
+                    enabled = ready,
+                    modifier = Modifier.fillMaxWidth().testTag("confirm_publish_nutrition"),
+                ) { Text("검수 확정하고 Fitness에 보내기") }
             }
         }
         if (!isCanonicalReview) {
@@ -4542,7 +4127,7 @@ fun JsonPreviewScreen(
                 }
                 Text(
                     when {
-                        priceTraceSignedInEmail == null -> "PriceTrace 연결 설정에서 별도 로그인 후 canonical 제출할 수 있습니다."
+                        priceTraceSignedInEmail == null -> "이전 상품 전송 계정이 없습니다. 검수한 기록은 기기에 남습니다."
                         canonicalPriceTraceReceiptId != null -> "PriceTrace 전송 완료 · $canonicalPriceTraceReceiptId"
                         canonicalPriceTraceLastError != null -> "PriceTrace 재시도 필요 · $canonicalPriceTraceLastError"
                         else -> "검수된 전체 receipt.v2를 source images/raw text/payment reference 없이 제출합니다."
@@ -4618,7 +4203,7 @@ fun JsonPreviewScreen(
                     if (canonicalNutritionVerifiedCount < canonicalNutritionCount) {
                         "nutrition artifact 검수 ${canonicalNutritionVerifiedCount}/${canonicalNutritionCount}개 완료. 검수는 Fitness 저장과 분리됩니다."
                     } else if (nutritionSignedInEmail == null) {
-                        "nutrition 검수가 완료되었습니다. Fitness 연결 설정에서 별도 로그인 후 저장하세요."
+                        "영양 정보 검수가 끝났습니다. 검수한 기록은 기기에 남습니다."
                     } else {
                         "nutrition 검수가 완료되었습니다. 아래 버튼으로 ${canonicalNutritionCount}개를 nutrition-label.v1/food-estimate.v1로 저장합니다."
                     },
@@ -4671,7 +4256,7 @@ fun JsonPreviewScreen(
             }
             Text(
                 when {
-                    cashOsSignedInEmail == null -> "CashOS 연결 설정에서 별도 로그인 후 제출할 수 있습니다."
+                    cashOsSignedInEmail == null -> "이전 원장 전송 계정이 없습니다. 검수한 기록은 기기에 남습니다."
                     cashOsReceiptId != null && cashOsReceiptReplayed == true -> "CashOS 기존 기록 확인: $cashOsReceiptId"
                     cashOsReceiptId != null -> "CashOS 전송 완료: $cashOsReceiptId"
                     cashOsReceiptLastError != null -> "CashOS 재시도 필요: $cashOsReceiptLastError"
@@ -4793,8 +4378,8 @@ private fun RestaurantReceiptSubmitScreen(
                     Text("방문일: ${receipt.document.issuedOn ?: "미확인"}")
                     Text("최종 금액: ${receipt.totals.grandTotalAmountMinor ?: "미확인"}원")
                     Text(
-                        if (signedInEmail == null) "PriceTrace 로그인 필요"
-                        else "로그인: $signedInEmail",
+                        if (signedInEmail == null) "이전 상품 전송 계정 없음"
+                        else "전송 계정 · $signedInEmail",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -4857,7 +4442,7 @@ private fun RestaurantReceiptSubmitScreen(
                         } else {
                             listOfNotNull(
                                 if (!verified) "user_verified 검수 완료" else null,
-                                if (signedInEmail == null) "PriceTrace 로그인" else null,
+                                if (signedInEmail == null) "이전 상품 전송 계정" else null,
                                 if (eligibleItems.isEmpty()) "메뉴 가격 행" else null,
                             ).joinToString(" · ")
                         },
@@ -4946,9 +4531,9 @@ private fun PriceObservationSubmitScreen(
                 title = "선택한 가격 1건만\nPriceTrace로 보냅니다",
                 description = "판매처·관측일·정확한 상품 ID·단가와 임의 키만 전송합니다.",
                 footer = if (isSignedIn) {
-                    "PriceTrace 로그인 준비됨 · 원본 자료는 기기에 유지"
+                    "상품 전송 가능 · 원본 자료는 기기에 유지"
                 } else {
-                    "연결 설정에서 PriceTrace 로그인이 필요합니다"
+                    "이전 상품 전송 계정을 사용할 수 없습니다"
                 },
                 modifier = Modifier.testTag("price_observation_hologram_hero"),
             )
@@ -5138,7 +4723,7 @@ private fun PriceObservationSubmitScreen(
                     )
                     Text(
                         listOfNotNull(
-                            if (!isSignedIn) "PriceTrace 로그인" else null,
+                            if (!isSignedIn) "이전 상품 전송 계정" else null,
                             if (selectedLine == null) "영수증 상품 행" else null,
                             if (selectedStore == null) "승인 판매처" else null,
                             if (selectedProduct == null) "정확한 상품" else null,

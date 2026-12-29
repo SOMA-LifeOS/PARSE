@@ -59,7 +59,24 @@ class SomaAccountTest {
                 Endpoint.REVIEWS -> {
                     put("account", responseOwner ?: active)
                     put("records", buildJsonArray {
-                        listOf("a", "b").forEach { key ->
+                        if (data.value("kind") == "document") {
+                            val offset = if (data.value("after") == null) 0 else 16
+                            for (index in offset until minOf(offset + 16, 19)) {
+                                add(buildJsonObject {
+                                    put("key", "legacy-" + index.toString().padStart(2, '0'))
+                                    put("deleted", false)
+                                    put("eventTime", time.plusSeconds(index.toLong()).toString())
+                                    put("body", buildJsonObject {
+                                        put("schema", "parse.archive.v1")
+                                        put("type", "purchase")
+                                        put("evidenceCount", 3)
+                                        put("revisionCount", 2)
+                                        put("verificationCount", 1)
+                                        put("original", "not-for-display")
+                                    })
+                                })
+                            }
+                        } else listOf("a", "b").forEach { key ->
                             add(buildJsonObject {
                                 put("key", "review:" + key.repeat(64))
                                 put("deleted", key == "b")
@@ -169,6 +186,50 @@ class SomaAccountTest {
         restored.logout(false)
         advanceUntilIdle()
         assertNull(vault.read())
+    }
+
+    @Test fun archivedDocumentsAreReadOnlyPaginatedAndNeverShowOriginals() = runTest {
+        val account = controller()
+        advanceUntilIdle()
+        account.authenticate("first-owner", password)
+        advanceUntilIdle()
+        account.open()
+        account.reviews(archived = true)
+        advanceUntilIdle()
+        assertEquals(16, account.state.value.reviews.size)
+        assertTrue(account.state.value.more)
+        account.reviews(next = true)
+        advanceUntilIdle()
+        assertEquals("legacy-15", last?.value("after"))
+        assertFalse(account.state.value.more)
+        val summaries = account.state.value.reviews
+        assertEquals(19, summaries.size)
+        assertEquals(time.plusSeconds(18), summaries.first().eventTime)
+        assertTrue(summaries.all { it.facts == listOf("증빙 3건 · 문서 버전 2건 · 확인 이력 1건") })
+        account.confirmSave()
+        advanceUntilIdle()
+        assertFalse(Endpoint.SAVE in calls)
+        account.back()
+        account.reviews()
+        advanceUntilIdle()
+        assertFalse(account.state.value.archived)
+        assertEquals(1, account.state.value.reviews.size)
+    }
+
+    @Test fun changedRecordDoesNotReplaceTheRemoteVersionOrRepeatWithoutConsent() = runTest {
+        val account = controller()
+        advanceUntilIdle()
+        account.authenticate("first-owner", password)
+        advanceUntilIdle()
+        account.review(requireNotNull(VerifiedReviewTest.nutrition()))
+        error = "conflict"
+        account.confirmSave()
+        advanceUntilIdle()
+        assertEquals("conflict", account.state.value.error)
+        assertEquals(1, calls.count { it == Endpoint.SAVE })
+        assertEquals("0", last?.get("base").toString())
+        account.close()
+        assertNull(account.state.value.draft)
     }
 
     @Test fun closingWhileCheckingDoesNotRevealAStoredIdentifier() = runTest {

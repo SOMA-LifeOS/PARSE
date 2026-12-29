@@ -52,32 +52,34 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             ReceiptOcrTheme {
-                ReceiptOcrApp(
-                    viewModel = viewModel,
-                    onLaunchScanner = { intentSender ->
-                        scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-                    },
-                    onLaunchImagePicker = { appendToCurrent ->
-                        pickImagesForAppend = appendToCurrent
-                        imagePickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-                        )
-                    },
-                    onLaunchJsonPicker = {
-                        jsonPickerLauncher.launch(arrayOf("application/json", "text/json"))
-                    },
-                    onLaunchCanonicalJsonPicker = {
-                        viewModel.showCanonicalJsonValidator()
-                        pickJsonForCanonicalValidator = true
-                        jsonPickerLauncher.launch(arrayOf("application/json", "text/json"))
-                    },
-                    onLaunchCanonicalBundlePicker = {
-                        viewModel.showCanonicalJsonValidator()
-                        bundlePickerLauncher.launch(
-                            arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
-                        )
-                    },
-                )
+                ParseAccountBoundary(viewModel.account) {
+                    ReceiptOcrApp(
+                        viewModel = viewModel,
+                        onLaunchScanner = { intentSender ->
+                            scannerLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+                        },
+                        onLaunchImagePicker = { appendToCurrent ->
+                            pickImagesForAppend = appendToCurrent
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                            )
+                        },
+                        onLaunchJsonPicker = {
+                            jsonPickerLauncher.launch(arrayOf("application/json", "text/json"))
+                        },
+                        onLaunchCanonicalJsonPicker = {
+                            viewModel.showCanonicalJsonValidator()
+                            pickJsonForCanonicalValidator = true
+                            jsonPickerLauncher.launch(arrayOf("application/json", "text/json"))
+                        },
+                        onLaunchCanonicalBundlePicker = {
+                            viewModel.showCanonicalJsonValidator()
+                            bundlePickerLauncher.launch(
+                                arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"),
+                            )
+                        },
+                    )
+                }
             }
         }
     }

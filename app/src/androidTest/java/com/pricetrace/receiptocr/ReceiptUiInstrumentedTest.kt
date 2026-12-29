@@ -2,6 +2,10 @@ package com.pricetrace.receiptocr
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import com.pricetrace.receiptocr.soma.InMemoryVault
+import com.pricetrace.receiptocr.soma.SomaAccount
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -175,27 +179,34 @@ class ReceiptUiInstrumentedTest {
     }
 
     @Test
-    fun homeOpensApiSettingsForGeminiAndFitnessConnections() {
-        var opened = false
+    fun homeOpensSomaAccountFirstAndNeverShowsLegacyLoginForms() {
         var state by mutableStateOf(ReceiptAppUiState())
         composeRule.setContent {
             ReceiptOcrTheme {
-                ReceiptOcrContent(
-                    uiState = state,
-                    onShowApiSettings = {
-                        opened = true
-                        state = state.copy(screen = AppScreen.API_SETTINGS)
-                    },
-                )
+                val scope = rememberCoroutineScope()
+                val account = remember { SomaAccount.create(scope, InMemoryVault(), java.util.UUID.randomUUID().toString()) }
+                ParseAccountBoundary(account) {
+                    ReceiptOcrContent(
+                        uiState = state,
+                        onShowApiSettings = { state = state.copy(screen = AppScreen.API_SETTINGS) },
+                    )
+                }
             }
         }
-
+        composeRule.onNodeWithTag("soma-guest").performClick()
         composeRule.onNodeWithTag("api_settings_button").performClick()
         composeRule.onNodeWithTag("api_settings").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-soma-account").assertIsDisplayed()
+        for (legacy in listOf("nutrition", "pricetrace", "cashos", "evidence")) {
+            composeRule.onNodeWithTag("${legacy}_supabase_url").assertDoesNotExist()
+            composeRule.onNodeWithTag("${legacy}_password").assertDoesNotExist()
+        }
+        composeRule.onNodeWithTag("settings-soma-account").performClick()
+        composeRule.onNodeWithTag("soma-identifier").assertIsDisplayed()
+        composeRule.onNodeWithTag("soma-password").performTextReplacement("fixture")
+        composeRule.onNodeWithTag("soma-close").performClick()
+        composeRule.onNodeWithTag("api_settings").performScrollToNode(hasTestTag("gemini_api_key_input"))
         composeRule.onNodeWithTag("gemini_api_key_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("api_settings").performScrollToNode(hasTestTag("nutrition_supabase_url"))
-        composeRule.onNodeWithTag("nutrition_supabase_url").assertIsDisplayed()
-        composeRule.runOnIdle { assertTrue(opened) }
     }
 
     @Test
@@ -222,8 +233,6 @@ class ReceiptUiInstrumentedTest {
             selectedWorkflow = OcrWorkflowType.FITNESS_NUTRITION,
             nutritionDraft = draft,
             nutritionValidationErrors = emptyList(),
-            nutritionSupabaseUrl = "https://nutrition.example.com",
-            isNutritionPublishableKeyConfigured = true,
             nutritionSignedInEmail = "fit@example.com",
         ))
         composeRule.setContent {
