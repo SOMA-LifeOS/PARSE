@@ -191,6 +191,7 @@ class AndroidBundleBatchCoordinator(
         val status = when {
             state.duplicateOfIngestionId != null -> AndroidBundleBatchItemStatus.DUPLICATE
             session == null -> AndroidBundleBatchItemStatus.FAILED
+            validator.localBundleReview && state.bundle != null -> state.bundle.localReviewStatus(session)
             state.bundle?.archiveStatus == AndroidEvidenceArchiveStatus.FAILED -> AndroidBundleBatchItemStatus.FAILED
             state.bundle?.pendingRevision != null -> AndroidBundleBatchItemStatus.FAILED
             allUploaded -> AndroidBundleBatchItemStatus.COMPLETED
@@ -226,6 +227,7 @@ internal fun AndroidBundleBatchItem.fromRecovery(
     recovery: AndroidBundleRecoveryState,
     envelope: YeonsikOcrEnvelope?,
     session: com.pricetrace.receiptscanner.ingestion.IngestionSession?,
+    localBundleReview: Boolean = false,
 ): AndroidBundleBatchItem {
     val activeProjections = session?.projections.orEmpty().filter { it.projection in envelope?.let(com.pricetrace.receiptscanner.ingestion.CanonicalProjectionPlanner::deliveryProjections).orEmpty() }
     val verified = session?.let { it.verifiedCanonicalFingerprint == it.canonicalFingerprint } == true
@@ -235,6 +237,7 @@ internal fun AndroidBundleBatchItem.fromRecovery(
     }
     val status = when {
         session == null -> AndroidBundleBatchItemStatus.FAILED
+        localBundleReview -> recovery.bundle.localReviewStatus(session)
         recovery.bundle.archiveStatus == AndroidEvidenceArchiveStatus.ARCHIVING ||
             recovery.bundle.archiveStatus == AndroidEvidenceArchiveStatus.FAILED -> AndroidBundleBatchItemStatus.FAILED
         recovery.bundle.pendingRevision != null -> AndroidBundleBatchItemStatus.FAILED
@@ -260,6 +263,18 @@ internal fun AndroidBundleBatchItem.fromRecovery(
         error = recovery.bundle.archiveError ?: recovery.bundle.revisionArchiveError
             ?: activeProjections.firstOrNull { it.lastError != null }?.lastError,
     )
+}
+
+/** Legacy upload failures are kept on disk. They are not failures of the current local review. */
+private fun AndroidBundleState.localReviewStatus(
+    session: com.pricetrace.receiptscanner.ingestion.IngestionSession,
+): AndroidBundleBatchItemStatus = when {
+    validationStatus != AndroidBundleValidationStatus.VALID -> AndroidBundleBatchItemStatus.FAILED
+    needsLocalRevision -> AndroidBundleBatchItemStatus.REVIEW_REQUIRED
+    session.reviewStatus == IngestionReviewStatus.READY && session.verifiedAt != null &&
+        session.verifiedCanonicalFingerprint == session.canonicalFingerprint &&
+        session.verifiedArtifactFingerprints.isNotEmpty() -> AndroidBundleBatchItemStatus.READY_TO_SUBMIT
+    else -> AndroidBundleBatchItemStatus.REVIEW_REQUIRED
 }
 
 private fun YeonsikOcrEnvelope.displayMerchantOrPlatform(): String? =

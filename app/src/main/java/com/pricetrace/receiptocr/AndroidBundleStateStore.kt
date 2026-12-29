@@ -143,6 +143,7 @@ class SharedPreferencesAndroidBundleStateStore(context: Context) : AndroidBundle
         put("revision_archive_status", JsonPrimitive(bundle.revisionArchiveStatus.name))
         putNullable("revision_archive_error", bundle.revisionArchiveError)
         put("pending_revision", bundle.pendingRevision?.let(::encodeRevisionRequest) ?: JsonNull)
+        putNullable("local_revision_sha256", bundle.localRevisionSha256)
     }
 
     private fun encodeRevisionRequest(request: CanonicalRevisionArchiveRequest): JsonObject = buildJsonObject {
@@ -218,6 +219,7 @@ class SharedPreferencesAndroidBundleStateStore(context: Context) : AndroidBundle
                 ?.let(AndroidCanonicalRevisionArchiveStatus::valueOf)
                 ?: AndroidCanonicalRevisionArchiveStatus.NOT_STARTED,
             revisionArchiveError = root.nullableString("revision_archive_error"),
+            localRevisionSha256 = root.nullableString("local_revision_sha256"),
             pendingRevision = root["pending_revision"]
                 ?.takeUnless { it == JsonNull }
                 ?.jsonObject
