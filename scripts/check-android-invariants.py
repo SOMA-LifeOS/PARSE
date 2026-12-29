@@ -10,7 +10,7 @@ class AndroidChecks(unittest.TestCase):
     def test_android_uses_only_public_project_configuration(self):
         build = (ROOT / "app/build.gradle.kts").read_text(encoding="utf-8")
         self.assertIn("PARSE_SOMA_PROJECT_REF", build)
-        for member in ["DEFAULT_NUTRITION_EMAIL", "DEFAULT_NUTRITION_PASSWORD", "readDotEnv", "personalBuildFields"]:
+        for member in ["DEFAULT_NUTRITION_EMAIL", "DEFAULT_NUTRITION_PASSWORD", "DEFAULT_GEMINI_API_KEY", "readDotEnv", "personalBuildFields"]:
             self.assertNotIn(member, build)
         self.assertNotIn('file(".env")', build)
         desktop = (ROOT / "desktop-app/build.gradle.kts").read_text(encoding="utf-8")

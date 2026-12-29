@@ -36,7 +36,6 @@ android {
         buildConfigField("String", "DEFAULT_EVIDENCE_SUPABASE_URL", buildConfigString(""))
         buildConfigField("String", "DEFAULT_EVIDENCE_SUPABASE_PUBLISHABLE_KEY", buildConfigString(""))
         buildConfigField("String", "DEFAULT_GEMINI_MODEL", buildConfigString(fallbackGeminiModel))
-        buildConfigField("String", "DEFAULT_GEMINI_API_KEY", buildConfigString(""))
     }
 
     buildTypes {
