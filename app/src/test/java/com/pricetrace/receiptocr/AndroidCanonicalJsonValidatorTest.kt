@@ -73,6 +73,16 @@ class AndroidCanonicalJsonValidatorTest {
             bundleStateStore = recovery, localBundleReview = true,
         )
         val reopened = requireNotNull(local.restoreBundleState(id))
+        val envelope = requireNotNull(reopened.envelope)
+        val visibleFields = com.pricetrace.receiptscanner.review.CanonicalFieldRegistry.fields(envelope)
+            .mapNotNull { it.forReview(envelope) }
+        assertFalse(visibleFields.any { it.label.contains("namespace") })
+        assertFalse(visibleFields.any { it.path.endsWith("_client_key") })
+        assertFalse(visibleFields.any { it.label.contains(id) })
+        visibleFields.filter { it.path.startsWith("receipt.line_items[") }.forEach { field ->
+            assertTrue(field.label.startsWith("항목 "))
+            assertFalse(field.label.startsWith("항목 0"))
+        }
         val batch = AndroidBundleBatchCoordinator(local) { error("Must not reopen external URI") }
         val entry = AndroidBundleBatchItem("legacy", "legacy.yeonsik")
         assertEquals(AndroidBundleBatchItemStatus.REVIEW_REQUIRED, batch.itemFromState(entry, reopened).status)

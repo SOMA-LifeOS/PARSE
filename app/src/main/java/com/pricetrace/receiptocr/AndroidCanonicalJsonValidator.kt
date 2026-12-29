@@ -26,6 +26,8 @@ import com.pricetrace.receiptscanner.ingestion.YeonsikBundleMaterializer
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleReader
 import com.pricetrace.receiptscanner.review.CanonicalReviewController
 import com.pricetrace.receiptscanner.review.CanonicalReviewEdit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -754,7 +756,7 @@ class AndroidCanonicalJsonValidator(
             if (localBundleReview) {
                 require(bundle.validationStatus == AndroidBundleValidationStatus.VALID && !bundle.needsLocalRevision)
                 require(state.verificationBasis == VerificationBasis.SOURCE_EVIDENCE)
-                verifyLocalEvidence(state, bundle)
+                withContext(Dispatchers.IO) { verifyLocalEvidence(state, bundle) }
             } else require(bundle.pendingRevision == null &&
                 (state.reviewEdits.isEmpty() || bundle.revisionArchiveStatus == AndroidCanonicalRevisionArchiveStatus.ARCHIVED)
             ) {
