@@ -72,7 +72,11 @@ data class DesktopBundleMetadata(
     val revisionArchiveError: String? = null,
     /** Snapshot waiting for a retry after an Evidence revision archive failure. */
     val pendingRevision: CanonicalRevisionArchiveRequest? = null,
+    val localRevisionSha256: String? = null,
 ) {
+    val needsLocalRevision: Boolean
+        get() = pendingRevision != null && pendingRevision.canonicalSha256 != localRevisionSha256
+
     val manifestSha256: String
         get() = MessageDigest.getInstance("SHA-256")
             .digest(manifestJson.toByteArray(StandardCharsets.UTF_8))
@@ -281,6 +285,7 @@ class DesktopSessionStore(
         put("revision_archive_status", JsonPrimitive(bundle.revisionArchiveStatus.name))
         putNullable("revision_archive_error", bundle.revisionArchiveError)
         put("pending_revision", bundle.pendingRevision?.let(::encodeRevisionRequest) ?: JsonNull)
+        putNullable("local_revision_sha256", bundle.localRevisionSha256)
     }
 
     private fun encodeRevisionRequest(request: CanonicalRevisionArchiveRequest): JsonObject = buildJsonObject {
@@ -318,6 +323,7 @@ class DesktopSessionStore(
                 ?.let(DesktopCanonicalRevisionArchiveStatus::valueOf)
                 ?: DesktopCanonicalRevisionArchiveStatus.NOT_STARTED,
             revisionArchiveError = root.nullableString("revision_archive_error"),
+            localRevisionSha256 = root.nullableString("local_revision_sha256"),
             pendingRevision = root["pending_revision"]
                 ?.takeUnless { it == JsonNull }
                 ?.jsonObject
