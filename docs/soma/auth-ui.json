@@ -1,0 +1,39 @@
+{
+  "product": "PARSE",
+  "version": "1.1",
+  "spec": "https://github.com/SOMA-LifeOS/SOMA/tree/e4654c38e6b3e4690b77f1d59f46f75fc9d0cb06/design/auth",
+  "implementation": [
+    "app/src/main/java/com/pricetrace/receiptocr/ParseAccount.kt",
+    "core/src/accountUi/kotlin/com/pricetrace/receiptocr/soma/AccountPanel.kt",
+    "core/src/main/java/com/pricetrace/receiptocr/soma/SomaAccount.kt",
+    "desktop-app/src/main/kotlin/com/yeonsik/ingestion/desktop/DesktopAccount.kt",
+    "ios/PARSE/AccountViews.swift",
+    "ios/PARSE/Core/Cloud.swift"
+  ],
+  "tests": {
+    "entry": [
+      "desktop-app/src/test/kotlin/com/yeonsik/ingestion/desktop/SomaAccountUiTest.kt",
+      "ios/Tests/ContractTests.swift"
+    ],
+    "guest": [
+      "desktop-app/src/test/kotlin/com/yeonsik/ingestion/desktop/SomaAccountUiTest.kt"
+    ],
+    "signup": [
+      "core/src/test/java/com/pricetrace/receiptocr/soma/SomaAccountTest.kt",
+      "ios/Tests/ContractTests.swift"
+    ],
+    "account": [
+      "core/src/test/java/com/pricetrace/receiptocr/soma/SomaAccountTest.kt",
+      "ios/Tests/ContractTests.swift"
+    ],
+    "isolation": [
+      "core/src/test/java/com/pricetrace/receiptocr/soma/SomaAccountTest.kt",
+      "ios/Tests/ContractTests.swift",
+      "core/src/test/java/com/pricetrace/receiptocr/soma/VerifiedReviewTest.kt"
+    ],
+    "accessibility": [
+      "desktop-app/src/test/kotlin/com/yeonsik/ingestion/desktop/SomaAccountUiTest.kt"
+    ]
+  },
+  "notes": "Original scans and OCR drafts stay on-device during registration. Only the completed review summary may be submitted by the user."
+}
