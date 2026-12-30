@@ -29,6 +29,7 @@ internal fun CanonicalPurchaseOptionEditor(
     busy: Boolean,
     onFieldChanged: (String, String?) -> Unit,
     onMutation: (String, String, PurchaseOptionListMutation) -> Unit,
+    onPendingChanged: (String, Boolean) -> Unit,
 ) {
     val fields = CanonicalFieldRegistry.fields(envelope)
     envelope.purchaseRecords.forEach { record ->
@@ -48,13 +49,14 @@ internal fun CanonicalPurchaseOptionEditor(
                     modifier = Modifier.testTag("purchase_option_add_$lineKey"),
                 ) { Text("옵션 추가") }
                 if (line.optionText != null) Text("기존 옵션 텍스트를 지운 뒤 구조화 옵션을 추가할 수 있습니다.")
-                fieldErrors[path]?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                fieldErrors[path]?.let { Text(reviewFeedback(it), color = MaterialTheme.colorScheme.error) }
                 line.optionItems.forEachIndexed { index, option ->
                     val prefix = "$path[${option.optionKey}]"
                     Text("옵션 ${index + 1}", style = MaterialTheme.typography.labelLarge)
-                    fields.filter { it.path.startsWith("$prefix.") }.forEach { field ->
+                    fields.filter { it.path.startsWith("$prefix.") }.mapNotNull { it.forReview(envelope) }.forEach { field ->
                         CanonicalTypedReviewField(field, CanonicalFieldRegistry.isModified(field, edits),
                             edits.firstOrNull { it.fieldPath == field.path }?.previousValue, fieldErrors[field.path],
+                            onPendingChanged = onPendingChanged,
                             onApply = { onFieldChanged(field.path, it) })
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

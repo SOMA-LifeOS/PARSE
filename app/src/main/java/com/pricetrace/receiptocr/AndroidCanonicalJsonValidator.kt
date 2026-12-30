@@ -24,8 +24,11 @@ import com.pricetrace.receiptscanner.ingestion.YeonsikBundle
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleManifestCodec
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleMaterializer
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleReader
+import com.pricetrace.receiptscanner.ingestion.verifyLocalBundleEvidence
 import com.pricetrace.receiptscanner.review.CanonicalReviewController
 import com.pricetrace.receiptscanner.review.CanonicalReviewEdit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -75,7 +78,12 @@ data class AndroidBundleState(
     val revisionArchiveError: String? = null,
     /** Snapshot waiting for a retry after an Evidence revision archive failure. */
     val pendingRevision: CanonicalRevisionArchiveRequest? = null,
+    /** Keep the old retry payload intact even after its edits are applied to the local review. */
+    val localRevisionSha256: String? = null,
 ) {
+    val needsLocalRevision: Boolean
+        get() = pendingRevision != null && pendingRevision.canonicalSha256 != localRevisionSha256
+
     val manifestSha256: String
         get() = MessageDigest.getInstance("SHA-256")
             .digest(manifestJson.toByteArray(StandardCharsets.UTF_8))
@@ -92,7 +100,12 @@ class AndroidCanonicalJsonValidator(
     private val newLocalDocumentId: () -> String = { "android-json-${UUID.randomUUID()}" },
     private val newIngestionId: () -> String = { "android-ingestion-${UUID.randomUUID()}" },
     private val bundleStateStore: AndroidBundleStateStore? = null,
+    internal val localBundleReview: Boolean = false,
 ) {
+    init {
+        require(!localBundleReview || evidenceArchivePort == null)
+    }
+
     private var structuredReviewController: CanonicalReviewController? = null
 
     /** Source-compatible single-bundle entry point; batch UI uses the phase-aware overload. */
@@ -163,13 +176,13 @@ class AndroidCanonicalJsonValidator(
                                     requireNotNull(existing.localDocumentId),
                                     preservePersistedVerification = true,
                                 )
-                                useCase.prepareExistingSession(result.session.ingestionId, envelope)?.let { session ->
+                                existingBundleSession(result.session.ingestionId, envelope)?.let { session ->
                                     existing.copy(envelope = envelope, session = session)
                                 }
                             }
                         return restored?.copy(
                             duplicateOfIngestionId = result.session.ingestionId,
-                            notice = "Duplicate bundle fingerprint: 기존 immutable session을 복구했습니다.",
+                            notice = "이미 가져온 자료입니다. 기기에 저장된 검수 내용을 열었습니다.",
                             error = null,
                         ) ?: previous.copy(
                             duplicateOfIngestionId = result.session.ingestionId,
@@ -201,11 +214,14 @@ class AndroidCanonicalJsonValidator(
                         bundleValidationStatus = AndroidBundleValidationStatus.VALID,
                         reviewEdits = emptyList(),
                         error = null,
-                        notice = "Bundle 검증 및 evidence 자동 binding 완료. archive를 시작합니다.",
+                        notice = if (localBundleReview) "원본을 이 기기에 보관했습니다. 내용을 확인한 뒤 검수를 확정하세요."
+                            else "원본을 확인했습니다. 보관을 시작합니다.",
                     )
                     persistBundleState(state)
-                    onPhase(AndroidBundleImportPhase.ARCHIVING)
-                    archiveBundle(state)
+                    if (localBundleReview) state else {
+                        onPhase(AndroidBundleImportPhase.ARCHIVING)
+                        archiveBundle(state)
+                    }
                 }
             }
         } catch (error: Exception) {
@@ -356,7 +372,7 @@ class AndroidCanonicalJsonValidator(
         mutation: (CanonicalReviewController) -> Boolean,
     ): AndroidCanonicalJsonValidatorState {
         require(state.bundleValidationStatus != AndroidBundleValidationStatus.INVALID) { "Bundle is invalid." }
-        require(state.bundle?.pendingRevision == null) {
+        require(if (localBundleReview) state.bundle?.needsLocalRevision != true else state.bundle?.pendingRevision == null) {
             "Canonical revision archive failed; retry the preserved revision before making another edit."
         }
         val envelope = requireNotNull(state.envelope) { "Import JSON before editing." }
@@ -381,7 +397,7 @@ class AndroidCanonicalJsonValidator(
         }
 
         val bundle = state.bundle
-        if (bundle != null) {
+        if (bundle != null && !localBundleReview) {
             if (bundle.archiveStatus != AndroidEvidenceArchiveStatus.ARCHIVED) {
                 structuredReviewController = null
                 return state.copy(
@@ -417,7 +433,7 @@ class AndroidCanonicalJsonValidator(
             startResult = useCase.reviseCanonicalDraft(ingestionId, edited),
             edited = edited,
             reviewEdits = controller.state.value.edits,
-            bundle = null,
+            bundle = bundle,
         )
     }
 
@@ -445,6 +461,15 @@ class AndroidCanonicalJsonValidator(
         )
         require(edited.schemaVersion == request.schemaVersion) { "Pending revision schema does not match." }
         require(edited.mode.wireValue == request.mode) { "Pending revision mode does not match." }
+        if (localBundleReview) {
+            require(bundle.needsLocalRevision) { "이미 적용한 수정본입니다." }
+            val result = useCase.reviseCanonicalDraft(requireNotNull(state.ingestionId), edited)
+            return materializeRevision(
+                state, result, edited, state.reviewEdits + request.edits,
+                if (result is IngestionStartResult.Failure) bundle
+                else bundle.copy(localRevisionSha256 = request.canonicalSha256),
+            )
+        }
         return archiveAndMaterializeRevision(
             state = state,
             request = request,
@@ -631,7 +656,7 @@ class AndroidCanonicalJsonValidator(
             recovery.localDocumentId,
             preservePersistedVerification = true,
         )
-        val session = useCase.prepareExistingSession(recovery.ingestionId, envelope, restoredSnapshot = true) ?: return null
+        val session = existingBundleSession(recovery.ingestionId, envelope, restored = true) ?: return null
         val plan = useCase.plan(envelope)
         val recoveredBundle = when {
             recovery.bundle.archiveStatus == AndroidEvidenceArchiveStatus.ARCHIVING -> recovery.bundle.copy(
@@ -659,7 +684,10 @@ class AndroidCanonicalJsonValidator(
             reviewEdits = recovery.reviewEdits,
             duplicateOfIngestionId = null,
             bundleValidationStatus = recoveredBundle.validationStatus,
-            notice = if (recoveredBundle.archiveStatus == AndroidEvidenceArchiveStatus.FAILED) {
+            notice = if (localBundleReview) {
+                if (recoveredBundle.needsLocalRevision) "기기에 남은 수정본을 먼저 확인하세요."
+                else "기기에 보관된 자료를 열었습니다."
+            } else if (recoveredBundle.archiveStatus == AndroidEvidenceArchiveStatus.FAILED) {
                 "저장된 bundle을 복구했습니다. Archive / Retry로 중단된 작업을 재개하세요."
             } else if (recoveredBundle.revisionArchiveStatus == AndroidCanonicalRevisionArchiveStatus.FAILED) {
                 "저장된 bundle을 복구했습니다. Revision / Retry로 중단된 편집 보관을 재개하세요."
@@ -726,7 +754,11 @@ class AndroidCanonicalJsonValidator(
         require(state.reviewFieldErrors.isEmpty()) { "Resolve option/field edit errors before confirmation." }
         require(state.bundleValidationStatus != AndroidBundleValidationStatus.INVALID) { "Bundle is invalid." }
         state.bundle?.let { bundle ->
-            require(bundle.pendingRevision == null &&
+            if (localBundleReview) {
+                require(bundle.validationStatus == AndroidBundleValidationStatus.VALID && !bundle.needsLocalRevision)
+                require(state.verificationBasis == VerificationBasis.SOURCE_EVIDENCE)
+                withContext(Dispatchers.IO) { verifyLocalEvidence(state, bundle) }
+            } else require(bundle.pendingRevision == null &&
                 (state.reviewEdits.isEmpty() || bundle.revisionArchiveStatus == AndroidCanonicalRevisionArchiveStatus.ARCHIVED)
             ) {
                 "Canonical revision archive must complete before confirmation."
@@ -742,8 +774,9 @@ class AndroidCanonicalJsonValidator(
             envelope = envelope,
             evidence = state.evidence,
             verificationBasis = state.verificationBasis,
-            requireArchivedEvidence = state.bundle != null,
+            requireArchivedEvidence = state.bundle != null && !localBundleReview,
             evidenceArchiveComplete = state.bundle?.archiveStatus == AndroidEvidenceArchiveStatus.ARCHIVED,
+            localBundleReview = localBundleReview && state.bundle != null,
         )
         val result = confirmation.result
         val session = when (result) {
@@ -754,7 +787,7 @@ class AndroidCanonicalJsonValidator(
         val plan = useCase.plan(confirmation.envelope)
         var bundleState = state.bundle
         var eventError: String? = null
-        if (result !is IngestionStartResult.Failure && bundleState != null && !bundleState.verificationEventRecorded) {
+        if (!localBundleReview && result !is IngestionStartResult.Failure && bundleState != null && !bundleState.verificationEventRecorded) {
             val artifactId = bundleState.archiveCheckpoint.canonicalArtifactId
             if (artifactId == null) {
                 eventError = "Evidence canonical artifact id is missing."
@@ -784,7 +817,7 @@ class AndroidCanonicalJsonValidator(
             selectedProjections = state.selectedProjections.intersect(plan.eligible),
             error = (result as? IngestionStartResult.Failure)?.issues?.joinToString(", ") ?: eventError,
             notice = if (result is IngestionStartResult.Failure || eventError != null) null else {
-                "확정 완료(${state.verificationBasis.name}). 제출할 projection을 선택하세요."
+                "검수를 확정했습니다. 보관할 내용을 확인하세요."
             },
         )
         persistBundleState(confirmed)
@@ -803,6 +836,9 @@ class AndroidCanonicalJsonValidator(
         state: AndroidCanonicalJsonValidatorState,
     ): AndroidCanonicalJsonValidatorState {
         require(state.reviewFieldErrors.isEmpty()) { "Resolve option/field edit errors before submitting." }
+        require(!localBundleReview || state.bundle == null) {
+            "이 기기에서 확인한 자료는 SOMA에 검수 요약만 보관할 수 있습니다."
+        }
         require(state.bundleValidationStatus != AndroidBundleValidationStatus.INVALID) { "Bundle is invalid." }
         val envelope = requireNotNull(state.envelope) { "Import JSON before submitting." }
         state.bundle?.let { bundle ->
@@ -841,6 +877,23 @@ class AndroidCanonicalJsonValidator(
             check(bundleStateStore?.clearActive() != false) { "Completed Android bundle could not be cleared from active recovery" }
         }
         return submitted
+    }
+
+    /** A reopened document must still match the exact original and its local attachment bytes. */
+    private suspend fun existingBundleSession(id: String, envelope: YeonsikOcrEnvelope, restored: Boolean = false) =
+        if (localBundleReview) useCase.session(id) else useCase.prepareExistingSession(id, envelope, restored)
+
+    private fun verifyLocalEvidence(state: AndroidCanonicalJsonValidatorState, bundle: AndroidBundleState) {
+        val id = requireNotNull(state.ingestionId)
+        require(id.matches(Regex("[A-Za-z0-9._-]{1,160}")) && id !in setOf(".", ".."))
+        val materializer = AndroidBundleMaterializer(requireNotNull(bundleRoot).resolve(id))
+        verifyLocalBundleEvidence(state.rawJson, bundle.canonicalSha256, bundle.manifestJson) { source ->
+            val file = materializer.fileFor(source.path)
+            require(file.path == bundle.evidencePaths[source.sourceFileId]) {
+                "원본 파일을 읽을 수 없습니다. 처음 가져온 자료를 다시 확인하세요."
+            }
+            file
+        }
     }
 
     private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")

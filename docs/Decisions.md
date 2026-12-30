@@ -646,6 +646,8 @@
 
 `dotenv-build-bootstrap.v1` / `0.2.0`
 
+> 이후 [SOMA 계정과 검수 보관함](SOMA_ACCOUNT.md) 도입으로 아래 빌드 기본 키 및 자동 로그인 결정은 종료되었다. Android의 기존 개인 키는 기기에서 유지하며 빌드에 포함하지 않는다.
+
 #### 배경 / 제약
 
 - 사용자는 루트 `.env`의 Gemini API 키, Fitness Supabase URL/key, 이메일, 비밀번호, 모델을 별도 입력 없이 빌드에 반영하기를 명시적으로 요청했다.

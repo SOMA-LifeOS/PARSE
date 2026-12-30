@@ -72,7 +72,7 @@ class ProductBrandResolutionUiTest {
     }
     @Test fun missingConnectionDoesNotHideRawFacts() {
         compose.setContent { MaterialTheme { ProductBrandResolutionEditor(product(),emptyList(),false,false,{error("must not search")},{}) } }
-        compose.onAllNodesWithText("PriceTrace 연결 설정 필요").assertCountEquals(2)
+        compose.onAllNodesWithText("상품 검색을 사용할 수 없습니다").assertCountEquals(2)
         compose.onNodeWithText("브랜드 관측값: Observed A").assertExists()
     }
 

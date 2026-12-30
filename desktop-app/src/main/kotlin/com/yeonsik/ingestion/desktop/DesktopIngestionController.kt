@@ -29,6 +29,7 @@ import com.pricetrace.receiptscanner.ingestion.CanonicalRevisionArchiveResult
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundle
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleManifestCodec
 import com.pricetrace.receiptscanner.ingestion.YeonsikBundleReader
+import com.pricetrace.receiptscanner.ingestion.verifyLocalBundleEvidence
 import com.pricetrace.receiptscanner.review.CanonicalReviewController
 import com.pricetrace.receiptscanner.review.CanonicalReviewEdit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -85,12 +86,14 @@ data class DesktopUiState(
     val error: String? = null,
     val notice: String? = null,
     val busy: Boolean = false,
+    val localBundleReview: Boolean = false,
 )
 
 /** Coordinates the explicit Desktop flow while keeping all business rules in :core. */
 class DesktopIngestionController(
     private val store: DesktopSessionStore = DesktopSessionStore(),
     private val bundle: DesktopProjectionBundle = DesktopProjectionBundle(),
+    private val localBundleReview: Boolean = false,
     private val now: () -> String = { OffsetDateTime.now().toString() },
 ) {
     private val _state = MutableStateFlow(DesktopUiState())
@@ -236,19 +239,20 @@ class DesktopIngestionController(
         val title = envelope?.receipt?.merchant?.name
             ?: envelope?.merchantCandidate?.name
             ?: envelope?.productCandidates?.firstOrNull()?.productName
-            ?: envelope?.nutrition?.firstOrNull()?.clientKey
             ?: envelope?.purchaseRecords?.firstOrNull()?.seller
-            ?: "복구가 필요한 수집"
+            ?: if (envelope?.nutrition?.isNotEmpty() == true) "영양 정보" else "검수 자료"
+        val local = localBundleReview && record.bundle != null
         DesktopRecentSession(
             ingestionId = record.session.ingestionId,
             title = title,
             schema = envelope?.schemaVersion ?: "확인 필요",
             updatedAt = record.session.updatedAt,
             reviewStatus = record.session.reviewStatus,
-            hasError = record.bundle?.archiveStatus == DesktopEvidenceArchiveStatus.FAILED ||
+            hasError = if (local) record.bundle.validationStatus == DesktopBundleValidationStatus.INVALID
+                else record.bundle?.archiveStatus == DesktopEvidenceArchiveStatus.FAILED ||
                 record.bundle?.revisionArchiveStatus == DesktopCanonicalRevisionArchiveStatus.FAILED ||
                 record.session.projections.any { it.status == ProjectionStatus.FAILED },
-            completed = record.session.projections.filter { it.projection in envelope?.let(CanonicalProjectionPlanner::deliveryProjections).orEmpty() }
+            completed = !local && record.session.projections.filter { it.projection in envelope?.let(CanonicalProjectionPlanner::deliveryProjections).orEmpty() }
                 .let { projections -> projections.isNotEmpty() && projections.all { it.status == ProjectionStatus.UPLOADED } },
         )
     }
@@ -326,7 +330,7 @@ class DesktopIngestionController(
                         duplicateOfIngestionId = result.session.ingestionId
                         val existing = store.loadRecord(result.session.ingestionId)
                             ?: error("중복 번들 세션의 영속 레코드를 찾을 수 없습니다.")
-                        loadRecord(existing, "중복 번들 지문을 확인해 기존의 변경 불가 세션을 불러왔습니다.")
+                        loadRecord(existing, "이미 가져온 문서입니다. 기기에 저장된 검수 내용을 열었습니다.")
                     } else {
                         val metadata = DesktopBundleMetadata(
                         sourcePath = path.toAbsolutePath().normalize().toString(),
@@ -344,13 +348,14 @@ class DesktopIngestionController(
                             importedBundle.canonicalJson,
                             canonicalJson,
                             evidence,
-                            "번들 검증 및 증거 연결이 완료되었습니다. 보관을 시작합니다.",
+                            if (localBundleReview) "원본을 이 기기에 보관했습니다. 내용을 확인한 뒤 검수를 확정하세요."
+                            else "번들 검증 및 증거 연결이 완료되었습니다. 보관을 시작합니다.",
                             null,
                             metadata,
                             reviewEdits = emptyList(),
                         )
-                        archiveAfterImport = true
-                        onPhase(DesktopBundleImportPhase.ARCHIVING)
+                        archiveAfterImport = !localBundleReview
+                        if (archiveAfterImport) onPhase(DesktopBundleImportPhase.ARCHIVING)
                     }
                 }
             }
@@ -381,6 +386,7 @@ class DesktopIngestionController(
     }
 
     suspend fun archiveEvidence() {
+        if (localBundleReview) return
         beginBusy()
         try {
             val current = _state.value
@@ -455,8 +461,9 @@ class DesktopIngestionController(
             val current = _state.value
             val envelope = current.envelope ?: error("편집하려면 정본 JSON을 먼저 가져오세요.")
             val session = current.session ?: error("편집할 ingestion session이 없습니다.")
-            require(current.bundleMetadata?.pendingRevision == null) {
-                "Canonical revision archive failed; retry the preserved revision before making another edit."
+            require(if (current.localBundleReview) current.bundleMetadata?.needsLocalRevision != true
+                else current.bundleMetadata?.pendingRevision == null) {
+                "이전에 보관하지 못한 수정본이 있습니다. 내용을 먼저 확인하세요."
             }
             val controller = structuredReviewController
                 ?.takeIf { it.state.value.envelope == envelope }
@@ -479,7 +486,7 @@ class DesktopIngestionController(
                return true
            }
             val bundleMetadata = current.bundleMetadata
-            if (bundleMetadata != null) {
+            if (bundleMetadata != null && !current.localBundleReview) {
                 if (bundleMetadata.archiveStatus != DesktopEvidenceArchiveStatus.ARCHIVED) {
                     structuredReviewController = null
                     _state.value = current.copy(
@@ -514,8 +521,8 @@ class DesktopIngestionController(
                 is IngestionStartResult.Failure -> {
                     _state.value = current.copy(error = result.issues.joinToString(", "), notice = null)
                 }
-                is IngestionStartResult.Success -> publishStructuredRevision(editedState, result.session, edited, null, controller.state.value.edits)
-                is IngestionStartResult.Duplicate -> publishStructuredRevision(editedState, result.session, edited, null, controller.state.value.edits)
+                is IngestionStartResult.Success -> publishStructuredRevision(editedState, result.session, edited, bundleMetadata, controller.state.value.edits)
+                is IngestionStartResult.Duplicate -> publishStructuredRevision(editedState, result.session, edited, bundleMetadata, controller.state.value.edits)
             }
             return _state.value.canonicalJson == editedJson
         } catch (error: Exception) {
@@ -552,6 +559,18 @@ class DesktopIngestionController(
             )
             require(edited.schemaVersion == request.schemaVersion) { "Pending revision schema does not match." }
             require(edited.mode.wireValue == request.mode) { "Pending revision mode does not match." }
+            if (current.localBundleReview) {
+                require(metadata.needsLocalRevision) { "이미 적용한 수정본입니다." }
+                val result = useCase.reviseCanonicalDraft(requireNotNull(current.ingestionId), edited)
+                val revised = when (result) {
+                    is IngestionStartResult.Success -> result.session
+                    is IngestionStartResult.Duplicate -> result.session
+                    is IngestionStartResult.Failure -> error("이전 수정본을 확인하지 못했습니다. 원본과 수정 이력을 유지했습니다.")
+                }
+                publishStructuredRevision(current, revised, edited, metadata.copy(localRevisionSha256 = request.canonicalSha256),
+                    current.reviewEdits + request.edits)
+                return
+            }
             archiveAndMaterializeRevision(
                 previous = current,
                 request = request,
@@ -744,6 +763,7 @@ class DesktopIngestionController(
         try {
             val current = _state.value
             val session = current.session ?: error("증거를 추가하려면 JSON을 먼저 가져오세요.")
+            require(!current.localBundleReview) { "기기에 보관된 문서의 원본은 바꿀 수 없습니다." }
             val envelope = currentEnvelope()
             val isV4Purchase = envelope.schemaVersion in setOf(com.pricetrace.receiptscanner.ingestion.YEONSIK_OCR_V4_SCHEMA, com.pricetrace.receiptscanner.ingestion.YEONSIK_OCR_V5_SCHEMA)
             val v4SourceIds = if (isV4Purchase) {
@@ -805,7 +825,7 @@ class DesktopIngestionController(
             require(currentState.reviewDrafts.isEmpty()) { "미적용 수정값을 적용하거나 입력을 취소한 뒤 검수를 확정하세요." }
             require(currentState.reviewFieldErrors.isEmpty()) { "옵션·필드 편집 오류를 해결한 뒤 검수를 확정하세요." }
             val currentSession = currentState.session ?: error("검수하려면 JSON을 먼저 가져오세요.")
-            if (currentSession.projections.any {
+            if (!currentState.localBundleReview && currentSession.projections.any {
                 com.pricetrace.receiptscanner.ingestion.PriceTraceIdentityJson.hasPendingOcrResolution(it.metadataJson)
             }) {
                 val authenticationErrors = bundle.ensureAuthenticated(
@@ -815,7 +835,22 @@ class DesktopIngestionController(
                 require(authenticationErrors.isEmpty()) { authenticationErrors.joinToString(" ") }
             }
             currentState.bundleMetadata?.let { metadata ->
-                require(metadata.pendingRevision == null &&
+                if (currentState.localBundleReview) {
+                    require(verificationBasis == VerificationBasis.SOURCE_EVIDENCE &&
+                        metadata.validationStatus == DesktopBundleValidationStatus.VALID && !metadata.needsLocalRevision) {
+                        "기기에 보관된 원본과 이전 수정본을 먼저 확인하세요."
+                    }
+                    val materializer = store.bundleMaterializer(currentSession.ingestionId)
+                    verifyLocalBundleEvidence(currentState.rawJson, metadata.canonicalSha256, metadata.manifestJson) { source ->
+                        val expected = materializer.pathFor(source.path)
+                        val attached = currentState.evidence.singleOrNull { it.attachmentId == source.sourceFileId }
+                        require(expected == attached?.path?.toAbsolutePath()?.normalize() &&
+                            Files.isRegularFile(expected) && expected.toRealPath() == expected) {
+                            "원본 파일을 읽을 수 없습니다. 처음 가져온 자료를 다시 확인하세요."
+                        }
+                        expected.toFile()
+                    }
+                } else require(metadata.pendingRevision == null &&
                     (currentState.reviewEdits.isEmpty() ||
                         metadata.revisionArchiveStatus == DesktopCanonicalRevisionArchiveStatus.ARCHIVED)
                 ) {
@@ -828,8 +863,9 @@ class DesktopIngestionController(
                 evidence = localEvidence(currentState.evidence),
                 inputOrigin = InputOrigin.EXTERNAL_JSON,
                 verificationBasis = verificationBasis,
-                requireArchivedEvidence = currentState.bundleMetadata != null,
+                requireArchivedEvidence = currentState.bundleMetadata != null && !currentState.localBundleReview,
                 evidenceArchiveComplete = currentState.bundleMetadata?.archiveStatus == DesktopEvidenceArchiveStatus.ARCHIVED,
+                localBundleReview = currentState.localBundleReview,
             )
             val latest = when (val result = confirmation.result) {
                 is IngestionStartResult.Success -> result.session
@@ -852,7 +888,7 @@ class DesktopIngestionController(
             }
             val canonicalJson = YeonsikOcrEnvelopeCodec.encodePersisted(confirmation.envelope)
             var bundleMetadata = currentState.bundleMetadata
-            if (bundleMetadata != null) {
+            if (bundleMetadata != null && !currentState.localBundleReview) {
                 val artifactId = bundleMetadata.archiveCheckpoint.canonicalArtifactId
                     ?: error("증거 보관에 정본 자료 ID가 없습니다.")
                 when (val event = bundle.evidenceArchivePort.recordVerification(
@@ -879,14 +915,16 @@ class DesktopIngestionController(
                 rawJson = currentState.rawJson,
                 canonicalJson = canonicalJson,
                 evidence = currentState.evidence,
-                notice = if (latest.verifiedCanonicalFingerprint != null &&
+                notice = if (currentState.localBundleReview) {
+                    "검수를 확정했습니다. 위쪽 SOMA 계정에서 요약을 확인하고 보관하세요."
+                } else if (latest.verifiedCanonicalFingerprint != null &&
                     (bundleMetadata == null || bundleMetadata.verificationEventRecorded)
                 ) {
                     "검수가 완료되었습니다. 전송할 수 있습니다."
                 } else {
                     "검수 이벤트가 보관되지 않아 전송이 차단되었습니다."
                 },
-                error = bundleMetadata?.archiveError,
+                error = if (currentState.localBundleReview) null else bundleMetadata?.archiveError,
                 bundleMetadata = bundleMetadata,
             )
         } catch (error: Exception) {
@@ -915,6 +953,7 @@ class DesktopIngestionController(
                 "상품 정보의 서로 다른 값을 먼저 확인하세요."
             }
             currentState.bundleMetadata?.let { metadata ->
+                require(!currentState.localBundleReview) { "검수한 문서는 SOMA에 요약으로 보관할 수 있습니다." }
                 require(metadata.validationStatus == DesktopBundleValidationStatus.VALID) { "번들이 유효하지 않습니다." }
                 require(metadata.archiveStatus == DesktopEvidenceArchiveStatus.ARCHIVED) {
                     "보관 / 재시도를 완료해야 전송할 수 있습니다."
@@ -1124,7 +1163,8 @@ class DesktopIngestionController(
     } ?: error("파싱된 정본 자료가 없습니다.")
 
     private suspend fun loadRecord(savedRecord: DesktopSessionRecord, notice: String) {
-        val record = removeInheritedBundleEdits(savedRecord)
+        val local = localBundleReview && savedRecord.bundle != null
+        val record = if (local) savedRecord else removeInheritedBundleEdits(savedRecord)
         structuredReviewController = null
         require(record.canonicalJson.isNotBlank()) { "저장된 세션에 정본 JSON이 없습니다." }
         val envelope = YeonsikOcrEnvelopeCodec.decode(
@@ -1139,12 +1179,13 @@ class DesktopIngestionController(
                         item is com.pricetrace.receiptscanner.ingestion.IngestionNutrition.RestaurantMenuEstimate
                 }) || com.pricetrace.receiptscanner.ingestion.PriceTraceIdentityJson.hasPendingOcrResolution(it.metadataJson)
         }
-        if (recoveryNeeded) {
+        if (!local && recoveryNeeded) {
             bundle.ensureAuthenticated(setOf(if (envelope.receipt != null) {
                 IngestionProjection.PRICETRACE_RECEIPT
             } else IngestionProjection.PRICETRACE_PRICE_OBSERVATION), envelope)
         }
-        val session = useCase.prepareExistingSession(record.session.ingestionId, envelope, restoredSnapshot = true)
+        val session = (if (local) useCase.session(record.session.ingestionId)
+            else useCase.prepareExistingSession(record.session.ingestionId, envelope, restoredSnapshot = true))
             ?: error("저장된 수집 세션을 복구하지 못했습니다.")
         if (session != record.session || record != savedRecord) {
             store.saveRecord(record.copy(session = session))
@@ -1211,6 +1252,7 @@ class DesktopIngestionController(
             }
         }
         _state.value = DesktopUiState(
+            localBundleReview = localBundleReview && bundleMetadata != null,
             rawJson = rawJson,
             canonicalJson = canonicalJson,
             envelope = envelope,

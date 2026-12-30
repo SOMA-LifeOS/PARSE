@@ -36,7 +36,7 @@ fun CarePlaceScreen(model: CarePlaceViewModel, onClose: () -> Unit) {
                 item { OutlinedTextField(model.phone, { model.edit("phone", it) }, label = { Text("대표 전화 (선택)") }, singleLine = true, enabled = !model.busy, modifier = Modifier.fillMaxWidth()) }
                 item { Row { Checkbox(model.confirmed, { model.confirmed = it }, enabled = !model.busy, modifier = Modifier.testTag("care_public_confirm")); Text("기관의 이름·주소·대표 전화만 공개됨을 확인했습니다. 환자 정보와 처방 내용을 입력하지 않았습니다.", modifier = Modifier.weight(1f).padding(top = 12.dp)) } }
                 item { Button(onClick = model::register, enabled = !model.busy && model.confirmed && model.name.isNotBlank() && model.address.isNotBlank(), modifier = Modifier.fillMaxWidth().testTag("care_register")) { Text("PriceTrace에 장소 등록") } }
-                item { Text("등록에는 PriceTrace 로그인이 필요합니다. 연결 오류가 나면 OCR App 홈의 설정에서 PriceTrace·CashOS 연결 계정을 확인하세요.", style = MaterialTheme.typography.bodySmall) }
+                item { Text("병원과 약국 등록은 기존 상품 전송 계정에서만 사용할 수 있습니다. SOMA에 보관한 검수 요약은 변경되지 않습니다.", style = MaterialTheme.typography.bodySmall) }
                 model.error?.let { item { Text(it, color = MaterialTheme.colorScheme.error) } }
                 model.notice?.let { item { Text(it, color = MaterialTheme.colorScheme.primary) } }
                 model.selected?.let { place ->

@@ -17,6 +17,51 @@ import org.junit.Test
 
 class LegacyDiningOutCheckpointRecoveryTest {
     @Test
+    fun localBundleConfirmationNeverReadsResolvesOrResumesLegacyOwnerWork() = runBlocking {
+        val fixture = fixture(receiptFactsBaselinePresent = true)
+        val result = confirmOffline(fixture)
+        assertTrue((result.result as? IngestionStartResult.Failure)?.issues?.toString(),
+            result.result is IngestionStartResult.Success)
+    }
+
+    @Test
+    fun missingOwnerBaselinePreservesConflictingReceiptWithoutResolvingOrSendingAnything() = runBlocking {
+        val fixture = fixture()
+        val before = fixture.store.get(ID)
+        val result = confirmOffline(fixture)
+        assertEquals(listOf("accepted_receipt_source_revision_conflict"), (result.result as IngestionStartResult.Failure).issues)
+        assertEquals(before, fixture.store.get(ID))
+    }
+
+    private suspend fun confirmOffline(fixture: Fixture): CanonicalConfirmationResult {
+        val calls = mutableListOf<ProjectionRequest>()
+        val useCase = CanonicalIngestionUseCase(
+            store = fixture.store,
+            now = { NOW },
+            submitters = mapOf(
+                IngestionProjection.PRICETRACE_RECEIPT to fixture.reader,
+                IngestionProjection.PRICETRACE_PRICE_OBSERVATION to fixture.reader,
+                IngestionProjection.FITNESS_NUTRITION to object : IngestionProjectionSubmitter {
+                    override suspend fun submit(request: ProjectionRequest): ProjectionSubmission {
+                        calls += request
+                        error("A local review must not submit nutrition")
+                    }
+                },
+            ),
+        )
+        val result = useCase.confirm(ID, fixture.envelope, EVIDENCE, localBundleReview = true)
+        assertTrue(fixture.reader.reads.isEmpty())
+        assertEquals(0, fixture.reader.resolutions)
+        assertEquals(0, fixture.reader.submits)
+        assertTrue(calls.isEmpty())
+        assertTrue(runCatching {
+            useCase.confirm(ID, fixture.envelope, EVIDENCE,
+                verificationBasis = VerificationBasis.MANUAL_CANONICAL_REVIEW, localBundleReview = true)
+        }.isFailure)
+        return result
+    }
+
+    @Test
     fun legacyImportOnlyCompletionReopensReviewAndRetainsExactRecoverySelectors() = runBlocking {
         val fixture = fixture()
         val original = fixture.store.get(ID)!!

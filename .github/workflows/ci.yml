@@ -34,8 +34,6 @@ jobs:
           java-version: '17'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Prepare non-secret build configuration
-        run: python3 .github/prepare-ci-env.py
       - name: Run core tests
         run: ./gradlew :core:test --stacktrace
 
@@ -52,9 +50,7 @@ jobs:
           java-version: '17'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Prepare non-secret build configuration
-        run: python3 .github/prepare-ci-env.py
-      - name: Check CI setup and platform color parity
+      - name: Check account build settings and platform color parity
         run: python3 scripts/check-android-invariants.py
       - name: Run app and receipt scanner unit tests
         run: ./gradlew :app:testDebugUnitTest :receipt-scanner:testDebugUnitTest --stacktrace
@@ -72,8 +68,6 @@ jobs:
           java-version: '17'
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
-      - name: Prepare non-secret build configuration
-        run: python3 .github/prepare-ci-env.py
       - name: Set up virtual display
         run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Run desktop tests

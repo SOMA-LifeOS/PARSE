@@ -22,10 +22,7 @@ class InformationArchiveViewModel @JvmOverloads constructor(application: Applica
     private val deliveryGateway by lazy { gateway ?: InformationDeliveryGateway(informationConnections(application)) }
     private val deliveryJournal = InformationDeliveryJournal(File(directory, "deliveries"))
     var deliveryRecordId by mutableStateOf<String?>(null); private set
-    var deliveryUrl by mutableStateOf("")
-    var deliveryKey by mutableStateOf("")
-    var deliveryEmail by mutableStateOf("")
-    var deliveryPassword by mutableStateOf("")
+    var hasDeliverySession by mutableStateOf(false); private set
     var deliveryPrepared by mutableStateOf<PreparedInformationDelivery?>(null); private set
     var deliveryConfirmed by mutableStateOf(false)
     var deliveryHistory by mutableStateOf<List<InformationDeliveryAttempt>>(emptyList()); private set
@@ -52,20 +49,20 @@ class InformationArchiveViewModel @JvmOverloads constructor(application: Applica
     fun refresh() = runAction { "보관함을 불러왔습니다." }
     fun openDelivery(id: String) {
         if (busy) return
-        deliveryRecordId = id; deliveryPrepared = null; deliveryConfirmed = false; deliveryPassword = ""
+        deliveryRecordId = id; deliveryPrepared = null; deliveryConfirmed = false
         val owner = snapshot.records.first { it.record.id == id }.record.owner
-        deliveryGateway.connection(owner).let { deliveryUrl = it.url; deliveryKey = it.publishableKey; deliveryEmail = it.email }
+        hasDeliverySession = deliveryGateway.connection(owner).let {
+            it.userId.isNotBlank() && it.accessToken.isNotBlank()
+        }
         deliveryAction { "수신 계정을 확인한 뒤 직접 전송하세요." }
     }
     fun resetDeliveryConfirmation() { deliveryPrepared = null; deliveryConfirmed = false }
-    fun configureDelivery() = deliveryAction {
-        deliveryGateway.configure(deliveryOwner(), deliveryUrl, deliveryKey); resetDeliveryConfirmation(); "서버 설정을 저장했습니다. 수신 계정으로 로그인하세요."
+    fun logoutDelivery() = deliveryAction {
+        deliveryGateway.signOut(deliveryOwner())
+        hasDeliverySession = false
+        resetDeliveryConfirmation()
+        "이전 전송 계정과의 연결을 해제했습니다."
     }
-    fun loginDelivery() {
-        val secret = deliveryPassword; deliveryPassword = ""
-        deliveryAction { deliveryGateway.signIn(deliveryOwner(), deliveryEmail, secret); resetDeliveryConfirmation(); "로그인했습니다. 수신 계정 확인을 진행하세요." }
-    }
-    fun logoutDelivery() = deliveryAction { deliveryGateway.signOut(deliveryOwner()); resetDeliveryConfirmation(); "로그인 정보를 지웠습니다." }
     fun prepareDelivery() {
         resetDeliveryConfirmation()
         deliveryAction { deliveryPrepared = deliveryGateway.prepare(store.reviewedRecord(requireNotNull(deliveryRecordId))); "수신 계정과 전송 내용을 확인하세요." }

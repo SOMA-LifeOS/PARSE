@@ -1,5 +1,7 @@
 package com.yeonsik.ingestion.desktop
 
+import com.pricetrace.receiptocr.reviewFeedback
+
 import com.pricetrace.receiptscanner.ingestion.IngestionProjection
 import com.pricetrace.receiptscanner.ingestion.IngestionReviewStatus
 import com.pricetrace.receiptscanner.ingestion.ProjectionStatus
@@ -17,7 +19,7 @@ object DesktopUiLabels {
             "영양 정보의 공개 연결을 완료하려면 PriceTrace의 매장·메뉴 확인이 필요합니다."
         message == "accepted_purchase_source_revision_conflict" ->
             "이미 저장된 구매의 가격·날짜·메뉴·원본 정보는 이 복구 작업에서 바꿀 수 없습니다."
-        else -> message
+        else -> reviewFeedback(message)
     }
 
     fun batchItemStatus(value: DesktopBatchItemStatus): String = when (value) {

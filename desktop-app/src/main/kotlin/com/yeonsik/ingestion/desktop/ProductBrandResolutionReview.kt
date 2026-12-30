@@ -46,7 +46,7 @@ internal fun ProductBrandResolutionEditor(product: ProductCandidate, drafts: Lis
                     if(draft.parentBrandId!=null && draft.parentCanonicalName==null) Text("상위 브랜드 공개 정보 없음",style=MaterialTheme.typography.bodySmall)
                 }
                 if(draft?.intent==ProductBrandSelectionIntent.CLEAR) Text("연결 해제 예정",style=MaterialTheme.typography.bodySmall)
-                if(!configured) Text("PriceTrace 연결 설정 필요",style=MaterialTheme.typography.bodySmall)
+                if(!configured) Text("상품 검색을 사용할 수 없습니다",style=MaterialTheme.typography.bodySmall)
                 else {
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         OutlinedButton({open=!open},enabled=!busy,modifier=Modifier.heightIn(min=48.dp).testTag("pt_brand_search_${product.clientKey}_${field.wire}")) { Text(if(open) "검색 닫기" else "${field.label} 검색/변경") }

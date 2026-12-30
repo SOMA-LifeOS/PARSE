@@ -28,10 +28,9 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Prepare synthetic configuration and emulator access
+      - name: Prepare emulator access
         run: |
           chmod +x gradlew
-          python3 .github/prepare-ci-env.py
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm

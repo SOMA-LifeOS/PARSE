@@ -2,9 +2,19 @@
 
 > 독립 범용 데이터 추출·검수 앱으로 SOMA 제품 및 PRIC과 연동합니다. 기존 OCR 기술 식별자와 전송 계약은 유지합니다.
 
-촬영·보정·한국어 OCR·원본 페이지 보존은 하나의 공통 파이프라인으로 사용하고, 홈에서 선택한 세션 타입에 따라 후속 작업만 분기하는 독립 Android 앱입니다. `PriceTrace` 탭은 영수증을 검수해 `receipt.v2` JSON을 만들고, `Fitness App` 탭은 상품 라벨의 영양성분을 검수한 뒤 사용자 인증으로 Nutrition DB의 본인 소유 `private` 식품에 직접 저장합니다. OCR·Gemini·상품명 유사도만으로 값을 확정하거나 PriceTrace 상품을 자동 연결하지 않습니다.
+촬영·보정·한국어 OCR·원본 페이지 보존은 하나의 공통 파이프라인으로 사용하고, 홈에서 선택한 세션 타입에 따라 후속 작업만 분기하는 독립 Android 앱입니다. `PriceTrace` 탭은 영수증을 검수해 `receipt.v2` JSON을 만들고, `Fitness App` 탭은 상품 라벨의 영양성분을 검수해 이 기기에 저장합니다. 이전 전송 계정이 남아 있는 경우에만 별도의 Nutrition 저장을 선택할 수 있습니다. OCR·Gemini·상품명 유사도만으로 값을 확정하거나 PriceTrace 상품을 자동 연결하지 않습니다.
 
-## 현재 증거 경계
+## SOMA 계정과 검수 보관함
+
+Android와 Windows는 같은 SOMA 계정 화면을 사용합니다. 기기 기록을 보려면 **아이디 없이 사용**을 선택하세요. Android는 설정 첫 항목, Windows는 작업 공간 맨 위에서 **SOMA 로그인** 또는 **SOMA 계정 관리**를 열 수 있습니다.
+
+예전에 보관하지 못한 `.yeonsik` 문서는 기기에서 다시 열어 검수할 수 있습니다. 이전 보관 서버의 연결 키가 없어도 됩니다. 원본 파일과 수정 이력은 기기에 남고 실패한 전송은 자동 재시도하지 않습니다.
+
+검수 후 **SOMA에 검수 요약 보관**을 누르면 대상 계정과 전송할 필드가 표시됩니다. **내 계정에 보관**을 눌러야 해당 요약을 저장합니다. 사진, OCR 원문, 결제 식별자, 배송지와 로컬 파일 경로는 이 요청에 넣지 않습니다. 계정 관리의 **검수 보관함**에는 직접 선택한 요약을, **이전 문서**에는 이관된 증빙의 유형과 등록 시각, 건수만 표시합니다.
+
+[계정·검수 경계와 테스트](docs/SOMA_ACCOUNT.md)에서 세션 보관 방식, 재시도, 충돌과 검증 항목을 확인할 수 있습니다.
+
+## 기존 기능의 검증 이력
 
 이 문서의 구현 주장은 2026-08-12 `feat/home-api-settings-nutrition-box` 작업 트리와 로컬 Gradle 실행을 기준으로 합니다. 계약 대조 기준은 PriceTrace `origin/main` `34c06d0`, FitnessApp `origin/main` `25081ed`입니다. 로컬 빌드 성공은 에뮬레이터, Google Play Services 다운로드, 실제 라벨 정확도, Gemini 실호출 또는 실제 Nutrition DB 저장 성공을 의미하지 않습니다.
 
@@ -59,7 +69,7 @@ Fitness 전송 계약, 설정 절차와 실패 경계는 [Fitness 영양성분 �
 - `과세물품가액`·`면세물품가액`은 세금 합계로 간주하지 않으며, 세금은 부가세·VAT·세액처럼 명시된 행만 채웁니다.
 - 검수 화면은 이미지 확대, OCR bounding box 연결, 저신뢰 행 강조, 필드·행 편집, 합계 reconciliation, `user_verified` 차단 규칙을 제공합니다.
 - 사용자가 영수증 교정을 요청하면 판매처명·지점·주소·전화번호·사업자번호와 미확인 상품 행 최대 7개의 현재 값, 근거 OCR 줄, 다른 행과 겹치지 않는 해당 줄의 JPEG 이미지 최대 8개가 Gemini Developer API로 전송될 수 있습니다. 전체 영수증 이미지는 보내지 않습니다. 요청 전 [전송 범위](docs/PRIVACY_BOUNDARIES.md)를 확인하세요.
-- 개인용 Android debug 빌드만 루트 `.env`의 Gemini 키와 Fitness 계정을 기본값으로 사용합니다. debug APK에서 값을 추출할 수 있으므로 외부에 배포하지 마세요. release에서는 앱의 API 설정 화면에서 연결 정보를 직접 입력합니다.
+- Android는 빌드 시 개인 계정이나 Gemini 키를 읽지 않습니다. Gemini 교정은 사용자가 설정에서 키를 저장하고 요청한 경우에만 사용합니다.
 - Gemini는 판매처 필드와 상품명·수량·단가·행 금액의 교정 후보를 제안합니다. 앱이 현재 값, 근거 OCR 줄, 허용 필드, 중복 제안, 값 형식, `수량 × 단가 = 행 금액`을 다시 검사하며, 통과한 후보도 사용자가 하나씩 적용해야 합니다. 최종 `user_verified` 검수는 그대로 필요합니다.
 - OCR이 통째로 놓친 행은 사용자가 직접 추가할 수 있고, 안내문을 상품으로 오인식한 행은 삭제할 수 있습니다. 직접 입력한 행은 OCR 근거 대신 `user_entered:<line_id>` 표식을 `source_line_references`에 남기고, 검수 화면과 내보낸 JSON 모두에서 "OCR 근거 없음"으로 구분됩니다. 이 표식은 확정을 막지 않고 경고로만 표시하며, 근거가 아예 없는 행은 계속 차단합니다. 삭제한 행은 전체 JSON이 수정 이력에 남습니다.
 - 모든 검수 편집은 되돌리기·다시 적용을 지원합니다. 되돌리기는 이력을 지우지 않고 역방향 수정을 새 행으로 추가하므로, 이미 저장된 수정 이력과 어긋나지 않습니다.
@@ -76,7 +86,7 @@ Fitness 전송 계약, 설정 절차와 실패 경계는 [Fitness 영양성분 �
 
 ## 사용자 흐름
 
-1. 필요하면 홈의 `API 설정`에서 Gemini 키와 Fitness Nutrition Supabase URL·publishable/anon key를 저장하고 Fitness 계정으로 로그인합니다.
+1. SOMA에 로그인하거나 아이디 없이 시작합니다. 필요하면 홈의 설정에서 Gemini 교정 키를 저장합니다.
 2. 저장 세션 목록에서 촬영 또는 갤러리를 시작합니다.
 3. ML Kit가 보정한 이미지를 앱 전용 저장소에 보존하고 순서를 확인합니다.
 4. 필요한 경우 같은 영수증 구간을 더 추가합니다.
@@ -141,24 +151,11 @@ Desktop 실행:
 
 Desktop credential은 저장소 밖 `.env` 또는 환경변수에서 런타임에 읽습니다. 기본 경로는 `%LOCALAPPDATA%\YeonsikIngestionConsole\.env`이며 `YEONSIK_INGESTION_ENV_FILE`로 바꿀 수 있습니다. 이름 목록은 [desktop-app/.env.example](desktop-app/.env.example)에 있습니다.
 
-### Android 빌드별 계정 설정
+### Android 계정 설정과 검증
 
-**release**는 `.env` 없이 `./gradlew :app:assembleRelease`로 빌드합니다. 서버 URL·공개 키·이메일·비밀번호·Gemini 키의 빌드 기본값은 모두 비어 있습니다. 모델은 기본값을 사용합니다. 이전에 빌드 기본값으로만 제공했던 연결 정보는 앱에서 다시 설정해야 합니다. 기기에 저장된 설정의 읽기 순서는 유지됩니다.
+debug와 release는 루트 계정 파일 없이 빌드합니다. 기본 SOMA 프로젝트는 앱에 지정되어 있습니다. 테스트용 프로젝트 식별자가 필요할 때만 빌드 환경의 `PARSE_SOMA_PROJECT_REF`를 지정하세요. Android와 데스크톱의 기존 전송 계약은 SOMA 계정과 독립적으로 유지합니다.
 
-**개인용 debug**는 저장소 루트의 `.env.example`을 `.env`로 복사하고 아래 6개 값을 채웁니다. 선택 연결은 예시 파일에 나열된 URL과 키 쌍만 사용합니다. 임의의 환경 변수를 `ENV_*` 필드로 복사하지 않습니다.
-
-- `NUTRITION_SUPABASE_URL`
-- `NUTRITION_SUPABASE_ANON_KEY` (publishable/anon key만 허용)
-- `EMAIL`
-- `PASSWORD`
-- `GEMINI_API_KEY`
-- `GEMINI_MODEL`
-
-모든 값은 앱 시작 시 자동 적용됩니다. Nutrition URL/key는 연결 기본값으로 사용되고, 이메일/비밀번호는 Fitness 로그인에 자동 사용되며, Gemini 키는 직접 API 호출에 자동 사용됩니다. API 설정 화면에도 현재 빌드값이 채워집니다. `.env`와 `.env.*`는 Git에서 무시됩니다.
-
-6개 키가 없거나 비어 있으면 빌드가 실패합니다. 잘못된 URL·service-role/secret key도 빌드 단계에서 거부합니다. 빌드 로그에는 실제 값이 출력되지 않습니다.
-
-**빌드 검증** — Android SDK 경로를 `ANDROID_HOME`으로 지정하고 저장소 루트에서 `python scripts/verify-android-build-boundary.py`를 실행합니다. 임시 복사본에서 설정이 없을 때와 합성 계정이 있을 때의 release 설정을 비교하고, debug 허용 목록·Gradle 출력·release APK의 압축 해제된 항목을 검사합니다. 이 검사는 앱 서명이나 외부 AI 전송 정책을 승인하지 않습니다.
+`ANDROID_HOME`을 지정한 뒤 저장소 루트에서 `python scripts/verify-android-build-boundary.py`를 실행하세요. 임시 복사본의 합성 설정을 이용해 두 빌드의 BuildConfig, Gradle 출력과 APK 내부 항목에 개인 입력값이 들어가지 않는지 검사합니다.
 
 실제 기기 또는 에뮬레이터가 연결된 환경에서 UI 테스트를 실행하려면:
 
@@ -179,7 +176,7 @@ Desktop credential은 저장소 밖 `.env` 또는 환경변수에서 런타임�
 | ML Kit Document Scanner | 16.0.0 | Play Services 기반 보정 UI; 지원 기기와 최초 구성요소 다운로드에 의존 |
 | ML Kit Korean Text Recognition | 16.0.1 | 한국어·영문·숫자 OCR; 앱 크기와 처리 메모리 증가 |
 | Gemini transport | Interactions API v1beta / platform HTTPS | Firebase SDK 없이 직접 호출; 키를 기기에서 관리하고 공개 배포 시 backend 전환 필요 |
-| Gemini model | `.env`의 `GEMINI_MODEL` 또는 `gemini-3.5-flash-lite` | 기존 OCR 상품 행의 구조화 교정 후보만 생성; 사용자 승인 전에는 초안을 바꾸지 않음 |
+| Gemini model | `gemini-3.5-flash-lite` | 기존 OCR 상품 행의 구조화 교정 후보만 생성; 사용자 승인 전에는 초안을 바꾸지 않음 |
 | Kotlin Coroutines / Serialization | 1.11.0 / 1.11.0 | Flow·비동기 처리와 strict `receipt.v2` codec; cancellation/codec 유지 비용 |
 
 선정 근거는 [의존성 기록](docs/DEPENDENCIES.md)에 공식 문서 링크와 함께 정리했습니다.

@@ -1,5 +1,8 @@
 package com.yeonsik.ingestion.desktop
 
+import com.pricetrace.receiptocr.forReview
+import com.pricetrace.receiptocr.reviewOptionLabel
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -153,7 +156,7 @@ fun ReviewWorkspace(
             )
         }
         val navigation = remember(state.ingestionId) { ReviewNavigation() }
-        val groups = canonicalReviewFieldGroups(envelope)
+        val groups = canonicalReviewFieldGroups(envelope, state.localBundleReview)
         val hiddenPurchaseNames = purchaseItemReviewLayout(groups.visibleFields, envelope,
             state.reviewFieldErrors.keys + state.reviewDrafts.keys).hiddenPaths
         val paths = LinkedProductReview.facts(envelope).filter { it.status == ProductFactStatus.CONFLICT }
@@ -197,7 +200,7 @@ fun ReviewWorkspace(
                     state.draftSaveError?.let { ValidationMessage(it, CollectorStatusKind.ERROR, compact = true, recoveryHint = null) }
                     state.error?.let { ValidationMessage(it, CollectorStatusKind.ERROR) }
 
-                    if (state.bundleMetadata?.archiveStatus == DesktopEvidenceArchiveStatus.FAILED) {
+                    if (!state.localBundleReview && state.bundleMetadata?.archiveStatus == DesktopEvidenceArchiveStatus.FAILED) {
                         InlineRecoveryAction(
                             title = "증거 보관을 완료해야 합니다",
                             message = state.bundleMetadata.archiveError ?: "증거 보관에 실패했습니다.",
@@ -206,8 +209,8 @@ fun ReviewWorkspace(
                             onAction = onRetryArchive,
                         )
                     }
-                    if (state.bundleMetadata?.pendingRevision != null ||
-                        state.bundleMetadata?.revisionArchiveStatus == DesktopCanonicalRevisionArchiveStatus.FAILED
+                    if (!state.localBundleReview && (state.bundleMetadata?.pendingRevision != null ||
+                        state.bundleMetadata?.revisionArchiveStatus == DesktopCanonicalRevisionArchiveStatus.FAILED)
                     ) {
                         InlineRecoveryAction(
                             title = "수정본 보관을 완료해야 합니다",
@@ -219,36 +222,41 @@ fun ReviewWorkspace(
                         )
                     }
 
-                    if (state.bundleMetadata != null && !state.bundleMetadata.verificationEventRecorded && state.session != null &&
+                    if (!state.localBundleReview && state.bundleMetadata != null && !state.bundleMetadata.verificationEventRecorded && state.session != null &&
                         state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint) {
                         InlineRecoveryAction("검수 기록 저장 미완료", "검수 내용은 확정됐지만 기록 저장이 완료되지 않았습니다.",
                             "검수 기록 다시 저장", busy, onVerify)
                     }
                     EditableCanonicalSection(
                         envelope = envelope,
+                        localBundle = state.localBundleReview,
                         edits = state.reviewEdits,
-                        fieldErrors = state.reviewFieldErrors,
+                        fieldErrors = state.reviewFieldErrors.mapValues { (_, message) ->
+                            DesktopUiLabels.ingestionError(message)
+                        },
                         busy = busy,
                         onEdit = onEdit,
                     )
-                    SavedIdentityConnectionsPanel(state.session, canUseVerifiedSource && revisionReady, onSavedIdentityCommand)
-                    envelope.productCandidates.forEach { product -> ProductBrandResolutionEditor(product,
-                        state.session?.brandResolutionDrafts.orEmpty(),brandSearchConfigured,busy,searchProductBrands,onProductBrandChanged,state.session?.projections?.singleOrNull { it.projection==com.pricetrace.receiptscanner.ingestion.IngestionProjection.PRICETRACE_PRODUCT_CANDIDATE }?.metadataJson) }
-                    val ownerMetadata = state.session?.projections?.singleOrNull { it.projection == IngestionProjection.PRICETRACE_PRICE_OBSERVATION }?.metadataJson
-                    com.pricetrace.receiptscanner.ingestion.PurchaseIdentityReview.cards(envelope,ownerMetadata).forEach { card ->
-                        PurchaseIdentityCard(card,canUseVerifiedSource && card.sourceSaved,onPurchaseIdentityCommand)
+                    if (!state.localBundleReview) {
+                        SavedIdentityConnectionsPanel(state.session, canUseVerifiedSource && revisionReady, onSavedIdentityCommand)
+                        envelope.productCandidates.forEach { product -> ProductBrandResolutionEditor(product,
+                            state.session?.brandResolutionDrafts.orEmpty(),brandSearchConfigured,busy,searchProductBrands,onProductBrandChanged,state.session?.projections?.singleOrNull { it.projection==com.pricetrace.receiptscanner.ingestion.IngestionProjection.PRICETRACE_PRODUCT_CANDIDATE }?.metadataJson) }
+                        val ownerMetadata = state.session?.projections?.singleOrNull { it.projection == IngestionProjection.PRICETRACE_PRICE_OBSERVATION }?.metadataJson
+                        com.pricetrace.receiptscanner.ingestion.PurchaseIdentityReview.cards(envelope,ownerMetadata).forEach { card ->
+                            PurchaseIdentityCard(card,canUseVerifiedSource && card.sourceSaved,onPurchaseIdentityCommand)
+                        }
                     }
                     if (state.reviewFieldErrors.isNotEmpty()) ValidationMessage(
                         "수정 필요 ${state.reviewFieldErrors.size}개 · 다음 확인 항목에서 오류를 해결하세요", CollectorStatusKind.ERROR)
                     var showAllValues by rememberSaveable { mutableStateOf(false) }
-                    CollectorButton(if (showAllValues) "추출 결과 접기" else "추출 결과 자세히 보기", { showAllValues = !showAllValues }, emphasized = false)
-                    if (showAllValues) {
+                    if (!state.localBundleReview) CollectorButton(if (showAllValues) "추출 결과 접기" else "추출 결과 자세히 보기", { showAllValues = !showAllValues }, emphasized = false)
+                    if (showAllValues && !state.localBundleReview) {
                         ReceiptSection(model.rows)
                         NutritionSection(model.rows)
                         PurchaseAndGenericSections(model.rows)
                     }
 
-                    DestinationSection(
+                    if (!state.localBundleReview) DestinationSection(
                         state = state,
                         destinations = model.destinations,
                         selectedProjections = selectedProjections,
@@ -256,7 +264,7 @@ fun ReviewWorkspace(
                         onProjectionSelected = onProjectionSelected,
                     )
                     state.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    if (developerInfoVisible) {
+                    if (developerInfoVisible && !state.localBundleReview) {
                         androidx.compose.ui.window.Dialog(onDismissRequest = { onDeveloperInfoVisibleChanged(false) }) {
                             Surface {
                                 Column(Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
@@ -345,7 +353,7 @@ fun ReviewHeader(
             Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             StatusBadge(overallStatusKind(state), overallStatusLabel(state, overallStatusKind(state)))
-            androidx.compose.foundation.layout.Box {
+            if (!state.localBundleReview) androidx.compose.foundation.layout.Box {
                 androidx.compose.material3.TextButton({ menuOpen = true }) { Text("더보기") }
                 androidx.compose.material3.DropdownMenu(menuOpen, { menuOpen = false }) {
                     androidx.compose.material3.DropdownMenuItem(text = { Text(if (developerInfoVisible) "개발자 정보 닫기" else "개발자 정보") },
@@ -526,8 +534,9 @@ internal data class CanonicalReviewFieldGroups(
     val emptyOptionalFields: List<CanonicalEditableField>,
 )
 
-internal fun canonicalReviewFieldGroups(envelope: YeonsikOcrEnvelope): CanonicalReviewFieldGroups {
-    val displayFields = LinkedProductReview.displayFields(envelope).map { field ->
+internal fun canonicalReviewFieldGroups(envelope: YeonsikOcrEnvelope, localBundle: Boolean = false): CanonicalReviewFieldGroups {
+    val displayFields = LinkedProductReview.displayFields(envelope).mapNotNull { field ->
+        if (localBundle) return@mapNotNull field.forReview(envelope)
         val productIndex = envelope.productCandidates.indexOfFirst {
             field.path == "product_candidates[${it.clientKey}].product_name"
         }
@@ -581,12 +590,13 @@ private fun ProductFactConflict(
 @Composable
 private fun EditableCanonicalSection(
     envelope: YeonsikOcrEnvelope,
+    localBundle: Boolean,
     edits: List<com.pricetrace.receiptscanner.review.CanonicalReviewEdit>,
     fieldErrors: Map<String, String>,
     busy: Boolean,
     onEdit: ((CanonicalReviewController) -> Boolean) -> Unit,
 ) {
-    val groups = remember(envelope) { canonicalReviewFieldGroups(envelope) }
+    val groups = remember(envelope, localBundle) { canonicalReviewFieldGroups(envelope, localBundle) }
     val drafts = LocalReviewDraftActions.current?.values.orEmpty()
     var showEmptyOptionalFields by rememberSaveable { mutableStateOf(false) }
     val urgentOptional = if (showEmptyOptionalFields) emptyList() else
@@ -803,7 +813,7 @@ private fun EnumAccessibleField(
             EnumOption(field.label, "없음", selected = field.value == null, enabled = !busy) { onApply(null) }
         }
         field.enumValues.forEach { option ->
-            EnumOption(field.label, option, selected = field.value == option, enabled = !busy) { onApply(option) }
+            EnumOption(field.label, option.reviewOptionLabel(), selected = field.value == option, enabled = !busy) { onApply(option) }
         }
     }
     error?.let { Text("수정 방법: $it", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -914,12 +924,16 @@ internal fun ConfirmAndSubmitSection(
     canPublishManufacturer: Boolean = false,
 ) {
     val verified = state.session?.let { it.verifiedCanonicalFingerprint == it.canonicalFingerprint } == true
-    val verificationRecorded = state.bundleMetadata?.verificationEventRecorded != false
+    val verificationRecorded = state.localBundleReview || state.bundleMetadata?.verificationEventRecorded != false
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         confirmationBlocker?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
-        if (!busy && state.bundleMetadata != null && state.bundleMetadata.archiveStatus != DesktopEvidenceArchiveStatus.ARCHIVED) {
+        if (state.localBundleReview) {
+            if (state.bundleMetadata?.needsLocalRevision == true) {
+                CollectorButton("이전 수정본 열기", onRetryRevision, enabled = !busy, modifier = Modifier.fillMaxWidth())
+            }
+        } else if (!busy && state.bundleMetadata != null && state.bundleMetadata.archiveStatus != DesktopEvidenceArchiveStatus.ARCHIVED) {
             CollectorButton("원본 보관 다시 시도", onRetryArchive, modifier = Modifier.fillMaxWidth())
         } else if (!busy && (state.bundleMetadata?.pendingRevision != null ||
                 state.bundleMetadata?.revisionArchiveStatus == DesktopCanonicalRevisionArchiveStatus.FAILED)) {
@@ -966,7 +980,7 @@ internal fun ConfirmAndSubmitSection(
                 emphasized = !verified || !verificationRecorded,
                 contentDescription = if (verified && verificationRecorded) "검수 확정 완료" else "검수 완료 · 확정하기. 원본과 값을 확인했음을 기록합니다. 아직 전송하지 않습니다.",
             )
-            CollectorButton(
+            if (!state.localBundleReview) CollectorButton(
                 label = when {
                     !canSubmit && canPublishManufacturer -> "상품 공개 설정"
                     deliveryStates(state).let { it.isNotEmpty() && it.all { p -> p.status == ProjectionStatus.UPLOADED } } -> "전송 완료"
@@ -980,7 +994,7 @@ internal fun ConfirmAndSubmitSection(
                 contentDescription = "미전송 대상 ${pendingDeliveryProjections(state, selectedProjections).map { it.destination() }.distinct().size}곳. 전송 확인을 엽니다.",
             )
         }
-        if (submitConfirmationOpen) {
+        if (!state.localBundleReview && submitConfirmationOpen) {
             androidx.compose.ui.window.Dialog(onDismissRequest = onDismissSubmitConfirmation) {
                 val products = state.envelope?.productCandidates.orEmpty().filter { it.candidateType == "retail_product" }
                 var publicMode by remember { mutableStateOf(false) }
@@ -1174,12 +1188,15 @@ private fun overallStatusKind(state: DesktopUiState): CollectorStatusKind = when
     state.error != null || state.draftSaveError != null -> CollectorStatusKind.ERROR
     state.busy -> CollectorStatusKind.PROCESSING
     state.reviewDrafts.isNotEmpty() -> CollectorStatusKind.REVIEW
+    state.localBundleReview -> if (state.session != null &&
+        state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint &&
+        state.bundleMetadata?.needsLocalRevision != true) CollectorStatusKind.COMPLETE else CollectorStatusKind.REVIEW
     deliveryStates(state).isNotEmpty() && deliveryStates(state).all { it.status == ProjectionStatus.UPLOADED } -> CollectorStatusKind.COMPLETE
     else -> CollectorStatusKind.REVIEW
 }
 
 private fun overallStatusLabel(state: DesktopUiState, kind: CollectorStatusKind): String = when (kind) {
-    CollectorStatusKind.COMPLETE -> "모든 활성 대상 전송 완료"
+    CollectorStatusKind.COMPLETE -> if (state.localBundleReview) "검수 확정" else "모든 활성 대상 전송 완료"
     CollectorStatusKind.ERROR -> "오류"
     CollectorStatusKind.PROCESSING -> "처리 중"
     CollectorStatusKind.REVIEW -> if (state.reviewDrafts.isNotEmpty()) "변경사항 검수 필요" else if (state.session != null && state.session.verifiedCanonicalFingerprint == state.session.canonicalFingerprint) "검수 확정 · 전송 조건 확인" else "검수 필요"
@@ -1190,11 +1207,11 @@ private fun suggestedRecovery(message: String): String = when {
     message == "pricetrace_product_identity_missing" ->
         "PriceTrace 상품 검수 결과를 확인하세요. 영양 기록은 저장된 상태이며, 상품 ID가 확정된 뒤 연결을 진행할 수 있습니다."
     message == "restaurant_source_identity_missing" || message == "restaurant_source_identity_insufficient" ->
-        "매장 링크에서 확인한 매장 출처 namespace·코드를 구매 검수에 보완하고 수정본을 보관한 뒤 검수를 확정하세요. 주문번호는 매장 코드로 사용할 수 없습니다."
+        "매장 링크에 표시된 판매처 정보를 확인하세요. 주문번호는 매장 코드로 사용할 수 없습니다."
     message.startsWith("pricetrace_purchase_line_identity_metadata_missing") ->
         "PriceTrace의 매장 식별 정보를 확인한 뒤 검수를 확정하세요. 연결이 완료되면 기존 영양 기록으로 전송을 이어갑니다."
     message == "accepted_purchase_source_revision_conflict" ->
-        "매장 출처 namespace·코드만 보완하세요. 구매 원본 사실을 수정해야 한다면 새 검수 작업으로 가져오세요."
+        "원래 구매 기록은 유지됩니다. 다른 구매 내용은 새 문서로 가져오세요."
     message.contains("required", ignoreCase = true) || message.contains("증거", ignoreCase = true) ->
         "원본 패널에서 필요한 원본을 첨부하고 다시 검수하세요."
     message.contains("revision", ignoreCase = true) ->
@@ -1202,6 +1219,6 @@ private fun suggestedRecovery(message: String): String = when {
     message.contains("unsupported", ignoreCase = true) || message.contains("유효하지", ignoreCase = true) ->
         "지원되는 .yeonsik 파일인지 확인하고 해당 항목만 다시 가져오세요."
     message.contains("인증", ignoreCase = true) || message.contains("auth", ignoreCase = true) ->
-        "연결 설정과 로그인 상태를 확인한 뒤 다시 시도하세요."
+        "이전 전송 계정을 사용할 수 없습니다. 검수 기록은 기기에 남습니다."
     else -> "메시지의 원인을 확인하고 필요한 값을 수정한 뒤 다시 시도하세요."
 }

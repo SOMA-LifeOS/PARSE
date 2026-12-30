@@ -1,5 +1,7 @@
 package com.yeonsik.ingestion.desktop
 
+import com.pricetrace.receiptocr.reviewSourceName
+
 import com.pricetrace.receiptscanner.ingestion.CanonicalProjectionPlanner
 
 import androidx.compose.foundation.background
@@ -91,7 +93,7 @@ fun YeonsikCollectorApp(
         .toSet()
     val effectiveSelectedProjections = selectedProjections?.intersect(activeProjections) ?: activeProjections
     val revisionReady = state.bundleMetadata?.let { metadata ->
-        metadata.pendingRevision == null &&
+        if (state.localBundleReview) !metadata.needsLocalRevision else metadata.pendingRevision == null &&
             (state.reviewEdits.isEmpty() || metadata.revisionArchiveStatus == DesktopCanonicalRevisionArchiveStatus.ARCHIVED)
     } ?: true
     val anyBusy = state.busy || batchState.busy
@@ -499,7 +501,8 @@ private fun InboxBatchItem(
             .collectorFocusOutline(CollectorTokens.panelShape)
             .semantics {
                 this.selected = selected
-                contentDescription = "${item.sourceFileName}, ${DesktopUiLabels.batchItemStatus(item.status)}${item.error?.let { ", 오류: $it" }.orEmpty()}"
+                contentDescription = "${item.sourceFileName.reviewSourceName()}, ${DesktopUiLabels.batchItemStatus(item.status)}" +
+                    item.error?.let { ", ${DesktopUiLabels.ingestionError(it)}" }.orEmpty()
             },
         shape = CollectorTokens.panelShape,
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
@@ -515,7 +518,7 @@ private fun InboxBatchItem(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(CollectorTokens.space2), verticalAlignment = Alignment.Top) {
                 Text(
-                    item.sourceFileName,
+                    item.sourceFileName.reviewSourceName(),
                     modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 2,

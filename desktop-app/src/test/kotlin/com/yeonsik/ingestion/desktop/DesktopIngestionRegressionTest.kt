@@ -48,6 +48,108 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 class DesktopIngestionRegressionTest {
+    private fun reviewController(store: DesktopSessionStore, archive: CountingArchivePort, local: Boolean = true) =
+        DesktopIngestionController(
+            store = store,
+            bundle = DesktopProjectionBundle(
+                config = DesktopRuntimeConfig.load(emptyMap(), store.directory.resolve("external.env")),
+                evidenceArchivePortOverride = archive,
+            ),
+            localBundleReview = local,
+        )
+
+    @Test
+    fun desktopLocalReviewReopensFailedArchivesAndDoesNotRetryTheirTransport() = runBlocking {
+        val store = DesktopSessionStore(Files.createTempDirectory("desktop-local-failed"))
+        val archive = CountingArchivePort(failuresBeforeSuccess = 4)
+        val legacy = reviewController(store, archive, local = false)
+        legacy.importBundle(writeMerchantBundle(store.directory, "failed", userText = "원본 텍스트"))
+        val before = legacy.state.value
+        assertEquals(DesktopEvidenceArchiveStatus.FAILED, before.bundleMetadata?.archiveStatus)
+        val local = reviewController(store, archive)
+        assertTrue(local.restoreLatestIfAvailable())
+        val opened = local.state.value
+        assertTrue(opened.localBundleReview)
+        assertEquals(before.bundleMetadata, opened.bundleMetadata)
+        assertEquals(null, reviewConfirmationBlocker(opened, busy = false, revisionReady = true))
+        assertFalse(local.recentSessions().single().hasError)
+        local.archiveEvidence()
+        local.verify()
+        val verified = local.state.value
+        assertEquals(null, verified.error)
+        assertEquals(before.rawJson, verified.rawJson)
+        assertEquals(before.bundleMetadata, verified.bundleMetadata)
+        assertNotNull(com.pricetrace.receiptocr.soma.VerifiedReview.document(verified.session, verified.envelope, false))
+        local.submit()
+        assertTrue(local.state.value.error.orEmpty().contains("SOMA"))
+        assertEquals(1, archive.archiveCalls)
+        val restarted = reviewController(store, archive)
+        assertTrue(restarted.restoreLatestIfAvailable())
+        assertEquals(verified.session?.verifiedAt, restarted.state.value.session?.verifiedAt)
+        assertEquals(verified.bundleMetadata, restarted.state.value.bundleMetadata)
+    }
+
+    @Test
+    fun localBatchRequiresUnchangedAttachmentsAndNeverArchivesOrProjects() = runBlocking {
+        val store = DesktopSessionStore(Files.createTempDirectory("desktop-local-batch"))
+        val archive = CountingArchivePort()
+        val controller = reviewController(store, archive)
+        val coordinator = DesktopBatchCoordinator(controller)
+        val path = writeMerchantBundle(store.directory, "file", userText = null,
+            sourceFiles = listOf(SourceAttachment("merchant-receipt-1", SourceAttachmentType.RECEIPT)),
+            sourceAttachmentIds = listOf("merchant-receipt-1"))
+        coordinator.importBundles(listOf(path))
+        assertEquals(DesktopBatchItemStatus.REVIEW_REQUIRED, coordinator.state.value.items.single().status)
+        val source = controller.state.value.evidence.single().path
+        val original = Files.readAllBytes(source)
+        Files.write(source, original.clone().apply { this[0] = this[0].inc() })
+        controller.verify()
+        assertNotNull(controller.state.value.error)
+        assertEquals(null, controller.state.value.session?.verifiedAt)
+        Files.write(source, original)
+        controller.verify()
+        assertEquals(null, controller.state.value.error)
+        assertNotNull(controller.state.value.session?.verifiedAt)
+        coordinator.syncActiveItem()
+        assertEquals(DesktopBatchItemStatus.READY_TO_SUBMIT, coordinator.state.value.items.single().status)
+        coordinator.retryItem(coordinator.state.value.items.single().itemId)
+        assertEquals(null, controller.state.value.error)
+        assertEquals(DesktopEvidenceArchiveStatus.NOT_STARTED, controller.state.value.bundleMetadata?.archiveStatus)
+        assertEquals(0, archive.archiveCalls)
+    }
+
+    @Test
+    fun localDesktopRevisionRecoveryPreservesPendingSnapshotAndSurvivesRestart() = runBlocking {
+        val store = DesktopSessionStore(Files.createTempDirectory("desktop-local-pending"))
+        val archive = CountingArchivePort(revisionFailuresBeforeSuccess = 1)
+        val legacy = reviewController(store, archive, local = false)
+        legacy.importBundle(writeMerchantBundle(store.directory, "merchant", userText = "원본 텍스트"))
+        legacy.reviseStructuredReview { it.updateField("merchant_candidate.name", "수정한 상점") }
+        val failed = legacy.state.value
+        val local = reviewController(store, archive)
+        local.restoreLatestIfAvailable()
+        assertEquals(true, local.state.value.bundleMetadata?.needsLocalRevision)
+        local.verify()
+        assertNotNull(local.state.value.error)
+        local.retryCanonicalRevision()
+        assertEquals("수정한 상점", local.state.value.envelope?.merchantCandidate?.name)
+        val restarted = reviewController(store, archive)
+        assertTrue(restarted.restoreLatestIfAvailable())
+        assertEquals(false, restarted.state.value.bundleMetadata?.needsLocalRevision)
+        assertEquals(failed.bundleMetadata?.pendingRevision, restarted.state.value.bundleMetadata?.pendingRevision)
+        assertEquals(failed.bundleMetadata?.archiveCheckpoint, restarted.state.value.bundleMetadata?.archiveCheckpoint)
+        assertEquals(failed.rawJson, restarted.state.value.rawJson)
+        restarted.retryCanonicalRevision()
+        assertNotNull(restarted.state.value.error)
+        restarted.reviseStructuredReview { it.updateField("merchant_candidate.name", "최종 상점") }
+        restarted.verify()
+        assertEquals(null, restarted.state.value.error)
+        assertEquals("최종 상점", restarted.state.value.envelope?.merchantCandidate?.name)
+        assertEquals(failed.rawJson, restarted.state.value.rawJson)
+        assertNotNull(restarted.state.value.session?.verifiedAt)
+        assertEquals(1, archive.revisionArchiveCalls)
+    }
+
     @Test
     fun v2ConfirmedBundleKeepsItsApprovalAfterReopeningTheSavedCanonicalJson() = runBlocking {
         val store = DesktopSessionStore(Files.createTempDirectory("desktop-v2-confirmed-restore"))

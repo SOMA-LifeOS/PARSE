@@ -5,6 +5,7 @@ plugins {
 }
 
 kotlin {
+    sourceSets.getByName("main").kotlin.srcDir(rootProject.file("core/src/accountUi/kotlin"))
     sourceSets.getByName("test").kotlin.srcDir(rootProject.file("core/src/recoveryTest/kotlin"))
 
     compilerOptions {
@@ -37,14 +38,6 @@ compose.desktop {
             packageVersion = "0.1.0"
             // Required by the packaged desktop dependency graph (suggestRuntimeModules).
             modules("java.instrument", "java.prefs", "jdk.unsupported")
-        }
-    }
-}
-
-tasks.withType<org.gradle.api.tasks.JavaExec>().configureEach {
-    if (System.getenv("YEONSIK_INGESTION_ENV_FILE").isNullOrBlank()) {
-        rootProject.file(".env").takeIf { it.isFile }?.let { envFile ->
-            environment("YEONSIK_INGESTION_ENV_FILE", envFile.absolutePath)
         }
     }
 }

@@ -86,12 +86,10 @@ class DesktopBatchCoordinator(
 ) {
     private val mutex = Mutex()
     private val _state = MutableStateFlow(DesktopBatchState())
-    private var activeItemId: String? = null
     val state: StateFlow<DesktopBatchState> = _state.asStateFlow()
 
     suspend fun importBundles(paths: List<Path>) = mutex.withLock {
         if (paths.isEmpty()) return@withLock
-        activeItemId = null
         val normalized = paths.map(Path::toAbsolutePath).map(Path::normalize)
         val existingIds = _state.value.items.map(DesktopBatchWorkItem::itemId).toSet()
         val newItems = normalized.mapIndexed { index, path ->
@@ -144,21 +142,26 @@ class DesktopBatchCoordinator(
     suspend fun openItem(itemId: String) = mutex.withLock {
         val item = _state.value.items.firstOrNull { it.itemId == itemId } ?: return@withLock
         val ingestionId = item.ingestionId ?: return@withLock
-        activeItemId = itemId
         controller.load(ingestionId)
         refreshItem(itemId, controller.state.value)
     }
 
     /** Synchronizes the selected batch row after an existing single-item action completes. */
     suspend fun syncActiveItem() = mutex.withLock {
-        activeItemId?.let { refreshItem(it, controller.state.value) }
+        val shown = controller.state.value
+        val sessionId = shown.ingestionId ?: return@withLock
+        // Import displays the last document before the user has selected a row.
+        // Never overwrite a previously selected document with a different session.
+        val row = _state.value.items.firstOrNull {
+            it.ingestionId == sessionId && it.duplicateOfIngestionId == null
+        } ?: return@withLock
+        refreshItem(row.itemId, shown)
     }
 
     /** Retries one failed import/archive/projection path; duplicate items never resubmit. */
     suspend fun retryItem(itemId: String, selectedProjections: Set<IngestionProjection> = emptySet()) = mutex.withLock {
         val item = _state.value.items.firstOrNull { it.itemId == itemId } ?: return@withLock
         if (item.status == DesktopBatchItemStatus.DUPLICATE) return@withLock
-        activeItemId = itemId
         var items = _state.value.items
         val index = items.indexOfFirst { it.itemId == itemId }
         if (index < 0) return@withLock
@@ -201,6 +204,10 @@ class DesktopBatchCoordinator(
 
         controller.load(item.ingestionId)
         var currentState = controller.state.value
+        if (currentState.localBundleReview) {
+            refreshItem(itemId, currentState)
+            return@withLock
+        }
         val archiveFailed = currentState.bundleMetadata?.archiveStatus == DesktopEvidenceArchiveStatus.FAILED
         val revisionFailed = currentState.bundleMetadata?.pendingRevision != null
         val verified = currentState.session?.let { session ->
@@ -276,6 +283,9 @@ class DesktopBatchCoordinator(
         val status = when {
             duplicateOfIngestionId != null -> DesktopBatchItemStatus.DUPLICATE
             session == null -> DesktopBatchItemStatus.FAILED
+            state.localBundleReview && state.bundleMetadata?.needsLocalRevision == true -> DesktopBatchItemStatus.REVIEW_REQUIRED
+            state.localBundleReview && verified -> DesktopBatchItemStatus.READY_TO_SUBMIT
+            state.localBundleReview -> DesktopBatchItemStatus.REVIEW_REQUIRED
             archiveStatus == DesktopEvidenceArchiveStatus.FAILED -> DesktopBatchItemStatus.FAILED
             state.bundleMetadata?.pendingRevision != null -> DesktopBatchItemStatus.FAILED
             allUploaded -> DesktopBatchItemStatus.COMPLETED
@@ -297,7 +307,8 @@ class DesktopBatchCoordinator(
                 DesktopBatchProjectionSummary(it.projection, it.status, it.lastError)
             },
             duplicateOfIngestionId = duplicateOfIngestionId,
-            error = state.error ?: state.bundleMetadata?.archiveError ?: state.bundleMetadata?.revisionArchiveError ?: activeProjections
+            error = if (state.localBundleReview) state.error
+                else state.error ?: state.bundleMetadata?.archiveError ?: state.bundleMetadata?.revisionArchiveError ?: activeProjections
                 .firstOrNull { it.lastError != null }
                 ?.lastError,
         )

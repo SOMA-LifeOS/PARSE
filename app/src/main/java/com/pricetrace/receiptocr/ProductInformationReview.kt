@@ -70,11 +70,7 @@ internal fun ProductInformationCard(
                 product.variant?.let { Text("옵션 · $it") }
                 product.packageCount?.let { Text("포장 수량 · $it") }
                 product.barcodes.forEach { Text("바코드 · ${it.value}") }
-                Text("개발자 정보", style = MaterialTheme.typography.labelMedium)
-                Text("client key · ${product.clientKey}", style = MaterialTheme.typography.bodySmall)
-                brandActions?.drafts?.filter { it.matches(product) }?.forEach { Text("${it.sourceField.label} Brand ID · ${it.brandId ?: "연결 없음"}",style=MaterialTheme.typography.bodySmall) }
-                Text("confidence · ${product.confidence}", style = MaterialTheme.typography.bodySmall)
-                Text("source attachment IDs · ${product.effectiveSourceAttachmentIds.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                Text("연결된 원본 ${product.effectiveSourceAttachmentIds.size}개", style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -152,6 +148,6 @@ internal fun ProductFactControl(
                 else -> Unit
             }
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        error?.let { Text(reviewFeedback(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
     }
 }

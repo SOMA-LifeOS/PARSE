@@ -2,6 +2,10 @@ package com.pricetrace.receiptocr
 
 import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import com.pricetrace.receiptocr.soma.InMemoryVault
+import com.pricetrace.receiptocr.soma.SomaAccount
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -175,27 +179,73 @@ class ReceiptUiInstrumentedTest {
     }
 
     @Test
-    fun homeOpensApiSettingsForGeminiAndFitnessConnections() {
-        var opened = false
+    fun homeOpensSomaAccountFirstAndNeverShowsLegacyLoginForms() {
         var state by mutableStateOf(ReceiptAppUiState())
         composeRule.setContent {
             ReceiptOcrTheme {
+                val scope = rememberCoroutineScope()
+                val account = remember { SomaAccount.create(scope, InMemoryVault(), java.util.UUID.randomUUID().toString()) }
+                ParseAccountBoundary(account) {
+                    ReceiptOcrContent(
+                        uiState = state,
+                        onShowApiSettings = { state = state.copy(screen = AppScreen.API_SETTINGS) },
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("soma-guest").performClick()
+        composeRule.onNodeWithTag("api_settings_button").performClick()
+        composeRule.onNodeWithTag("api_settings").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings-soma-account").assertIsDisplayed()
+        for (legacy in listOf("nutrition", "pricetrace", "cashos", "evidence")) {
+            composeRule.onNodeWithTag("${legacy}_supabase_url").assertDoesNotExist()
+            composeRule.onNodeWithTag("${legacy}_password").assertDoesNotExist()
+        }
+        composeRule.onNodeWithTag("settings-soma-account").performClick()
+        composeRule.onNodeWithTag("soma-identifier").assertIsDisplayed()
+        composeRule.onNodeWithTag("soma-password").performTextReplacement("fixture")
+        composeRule.onNodeWithTag("soma-close").performClick()
+        composeRule.onNodeWithTag("gemini_api_key_input").assertDoesNotExist()
+        composeRule.onNodeWithTag("gemini_key_settings").performClick()
+        composeRule.onNodeWithTag("api_settings").performScrollToNode(hasTestTag("gemini_api_key_input"))
+        composeRule.onNodeWithTag("gemini_api_key_input").assertIsDisplayed()
+        composeRule.onNodeWithText("빌드 기본 키", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun recoveredDocumentsHideOldArchiveDiagnosticsAndOpenOnlyTheSelectedReview() {
+        val ids = (1..4).map { "android-ingestion-00000000-0000-0000-0000-00000000000$it" }
+        val stored = AndroidBundleBatchState(items = ids.map { id ->
+            AndroidBundleBatchItem(
+                itemId = id, ingestionId = id, sourceName = "$id.yeonsik",
+                status = AndroidBundleBatchItemStatus.REVIEW_REQUIRED,
+                archiveStatus = AndroidEvidenceArchiveStatus.FAILED,
+                error = "Evidence credentials are missing",
+                schema = "yeonsik-ocr.v3", mode = "restaurant",
+            )
+        })
+        var selected: String? = null
+        composeRule.setContent {
+            ReceiptOcrTheme {
                 ReceiptOcrContent(
-                    uiState = state,
-                    onShowApiSettings = {
-                        opened = true
-                        state = state.copy(screen = AppScreen.API_SETTINGS)
-                    },
+                    uiState = ReceiptAppUiState(screen = AppScreen.CANONICAL_JSON_VALIDATOR),
+                    canonicalJsonValidatorState = AndroidCanonicalJsonValidatorState(
+                        ingestionId = ids.first(), bundleValidationStatus = AndroidBundleValidationStatus.VALID,
+                        bundle = AndroidBundleState(ids.first(), "sample", "{}", emptyMap()),
+                    ),
+                    canonicalBundleBatchState = stored,
+                    onCanonicalBatchItemSelected = { selected = it },
+                    onCanonicalBatchItemRetry = { error("Opening a stored document must not send it") },
                 )
             }
         }
-
-        composeRule.onNodeWithTag("api_settings_button").performClick()
-        composeRule.onNodeWithTag("api_settings").assertIsDisplayed()
-        composeRule.onNodeWithTag("gemini_api_key_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("api_settings").performScrollToNode(hasTestTag("nutrition_supabase_url"))
-        composeRule.onNodeWithTag("nutrition_supabase_url").assertIsDisplayed()
-        composeRule.runOnIdle { assertTrue(opened) }
+        composeRule.onNodeWithText("기기에 보관된 자료 4건").performScrollTo().assertIsDisplayed()
+        listOf("android-ingestion", "Evidence credentials", "yeonsik-ocr", "restaurant", "REVIEW_REQUIRED",
+            "projection", "JSON 검증기").forEach { token ->
+            composeRule.onNodeWithText(token, substring = true).assertDoesNotExist()
+        }
+        composeRule.onNodeWithText("검수 자료 2").performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(ids[1], selected) }
     }
 
     @Test
@@ -222,8 +272,6 @@ class ReceiptUiInstrumentedTest {
             selectedWorkflow = OcrWorkflowType.FITNESS_NUTRITION,
             nutritionDraft = draft,
             nutritionValidationErrors = emptyList(),
-            nutritionSupabaseUrl = "https://nutrition.example.com",
-            isNutritionPublishableKeyConfigured = true,
             nutritionSignedInEmail = "fit@example.com",
         ))
         composeRule.setContent {
@@ -550,6 +598,7 @@ class ReceiptUiInstrumentedTest {
             }
         }
 
+        composeRule.onNodeWithTag("gemini_key_settings").performClick()
         composeRule.onNodeWithTag("gemini_api_key_input").performTextReplacement("test-api-key-with-more-than-twenty-chars")
         composeRule.onNodeWithTag("save_gemini_api_key_button").performClick()
         composeRule.onNodeWithTag("clear_gemini_api_key_button").performClick()
@@ -772,8 +821,8 @@ class ReceiptUiInstrumentedTest {
         }
 
         composeRule.onNodeWithTag("import_preview").assertIsDisplayed()
-        composeRule.onNodeWithText("Input origin · External JSON").assertIsDisplayed()
-        composeRule.onNodeWithText("Upstream document ID · upstream-import").assertIsDisplayed()
+        composeRule.onNodeWithText("가져온 문서").assertIsDisplayed()
+        composeRule.onNodeWithText("upstream-import", substring = true).assertDoesNotExist()
         composeRule.onNodeWithText("판매처 · 합성상점").assertIsDisplayed()
         composeRule.onNodeWithTag("start_import_review_button").performClick()
         composeRule.onNodeWithTag("attach_import_image_button").performClick()
@@ -829,8 +878,8 @@ class ReceiptUiInstrumentedTest {
 
         composeRule.onNodeWithTag("consumption_review").assertIsDisplayed()
         composeRule.onNodeWithTag("consumption_review").performScrollToNode(hasTestTag("consumption_artifact_meal-1"))
-        composeRule.onNodeWithText("UNVERIFIED").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("unknown").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("검수 전").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("섭취량 근거 · 미확인").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("consumption_review").performScrollToNode(
             hasTestTag("consumption_item_amount_status_meal-1_product-1"),
         )
@@ -840,14 +889,15 @@ class ReceiptUiInstrumentedTest {
         composeRule.onNodeWithTag("consumption_item_amount_meal-1_product-1").performScrollTo().performTextReplacement("45")
         composeRule.onNodeWithTag("consumption_item_unit_meal-1_product-1").performScrollTo().performTextReplacement("g")
         composeRule.onNodeWithTag("consumption_item_amount_status_meal-1_product-1")
-            .performTextReplacement("measured")
+            .performClick()
+        composeRule.onNodeWithText("관찰").performClick()
         composeRule.onNodeWithTag("consumption_review").performScrollToNode(hasTestTag("confirm_consumption_review"))
         composeRule.onNodeWithTag("confirm_consumption_review").assertIsDisplayed().assertIsEnabled().performClick()
         composeRule.runOnIdle {
             assertEquals("2026-09-06T09:10:00+09:00", consumedAt)
             assertEquals("45", amount)
             assertEquals("g", unit)
-            assertEquals("measured", amountStatus)
+            assertEquals("observed", amountStatus)
             assertEquals(1, confirmed)
         }
     }

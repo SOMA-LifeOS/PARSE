@@ -55,6 +55,111 @@ import com.pricetrace.receiptscanner.ingestion.YeonsikBundleManifestCodec
 
 class AndroidCanonicalJsonValidatorTest {
     @Test
+    fun archivedFailureReopensForLocalVerificationWithoutArchivingOrSubmittingAnything() = runBlocking {
+        val sessions = InMemoryIngestionSessionStore()
+        val recovery = InMemoryAndroidBundleStateStore()
+        val archive = CountingArchivePort(failuresBeforeSuccess = 4)
+        val root = Files.createTempDirectory("legacy-recovery").toFile()
+        val legacy = AndroidCanonicalJsonValidator(
+            useCase = CanonicalIngestionUseCase(sessions), bundleRoot = root,
+            evidenceArchivePort = archive, bundleStateStore = recovery,
+        )
+        val bytes = evidenceBundle(readExample("yeonsik-ocr.v3.restaurant.example.json"))
+        val failed = legacy.importBundle(bytes.inputStream(), "legacy.yeonsik", AndroidCanonicalJsonValidatorState())
+        assertEquals(AndroidEvidenceArchiveStatus.FAILED, failed.bundle?.archiveStatus)
+        val id = requireNotNull(failed.ingestionId)
+        val local = AndroidCanonicalJsonValidator(
+            useCase = CanonicalIngestionUseCase(sessions), bundleRoot = root,
+            bundleStateStore = recovery, localBundleReview = true,
+        )
+        val reopened = requireNotNull(local.restoreBundleState(id))
+        val envelope = requireNotNull(reopened.envelope)
+        val visibleFields = com.pricetrace.receiptscanner.review.CanonicalFieldRegistry.fields(envelope)
+            .mapNotNull { it.forReview(envelope) }
+        assertFalse(visibleFields.any { it.label.contains("namespace") })
+        assertFalse(visibleFields.any { it.path.endsWith("_client_key") })
+        assertFalse(visibleFields.any { it.label.contains(id) })
+        visibleFields.filter { it.path.startsWith("receipt.line_items[") }.forEach { field ->
+            assertTrue(field.label.startsWith("항목 "))
+            assertFalse(field.label.startsWith("항목 0"))
+        }
+        val batch = AndroidBundleBatchCoordinator(local) { error("Must not reopen external URI") }
+        val entry = AndroidBundleBatchItem("legacy", "legacy.yeonsik")
+        assertEquals(AndroidBundleBatchItemStatus.REVIEW_REQUIRED, batch.itemFromState(entry, reopened).status)
+        assertEquals(failed.bundle, reopened.bundle)
+        assertEquals(null, reopened.error)
+        assertEquals(null, com.pricetrace.receiptocr.soma.VerifiedReview.document(reopened.session, reopened.envelope, false))
+        val confirmed = local.confirm(reopened)
+        assertEquals(AndroidBundleBatchItemStatus.READY_TO_SUBMIT, batch.itemFromState(entry, confirmed).status)
+        val summary = requireNotNull(com.pricetrace.receiptocr.soma.VerifiedReview.document(confirmed.session, confirmed.envelope, false))
+        assertFalse(summary.preview.facts.joinToString().contains(id))
+        assertTrue(runCatching { local.submit(confirmed) }.isFailure)
+        assertEquals(failed.bundle, confirmed.bundle)
+        assertEquals(failed.rawJson, confirmed.rawJson)
+        assertEquals(false, confirmed.bundle?.verificationEventRecorded)
+        assertEquals(1, archive.archiveCalls)
+        assertEquals(1, recovery.list().size)
+        val restored = requireNotNull(local.restoreBundleState(id))
+        assertEquals(confirmed.session?.verifiedAt, restored.session?.verifiedAt)
+        assertEquals(AndroidBundleBatchItemStatus.READY_TO_SUBMIT, batch.itemFromState(entry, restored).status)
+    }
+
+    @Test
+    fun localVerificationChecksSourceBytesAndNeverCallsArchiveForNewDocuments() = runBlocking {
+        val local = AndroidCanonicalJsonValidator(
+            useCase = CanonicalIngestionUseCase(InMemoryIngestionSessionStore()),
+            bundleRoot = Files.createTempDirectory("new-local-review").toFile(),
+            bundleStateStore = InMemoryAndroidBundleStateStore(), localBundleReview = true,
+        )
+        val bytes = evidenceBundle(readExample("yeonsik-ocr.v3.restaurant.example.json"))
+        val state = local.importBundle(bytes.inputStream(), "sample.yeonsik", AndroidCanonicalJsonValidatorState())
+        assertEquals(AndroidEvidenceArchiveStatus.NOT_STARTED, state.bundle?.archiveStatus)
+        assertTrue(runCatching { local.confirm(state.copy(rawJson = state.rawJson + " ")) }.isFailure)
+        val file = File(requireNotNull(state.bundle).evidencePaths.values.first())
+        val original = file.readBytes()
+        file.writeBytes(original.clone().apply { this[0] = this[0].inc() })
+        assertTrue(runCatching { local.confirm(state) }.isFailure)
+        file.writeBytes(original)
+        assertNotNull(local.confirm(state).session?.verifiedAt)
+    }
+
+    @Test
+    fun pendingLegacyRevisionCanBeReopenedOnceWithoutOverwritingItsArchiveCheckpoint() = runBlocking {
+        val sessions = InMemoryIngestionSessionStore()
+        val recovery = InMemoryAndroidBundleStateStore()
+        val archive = CountingArchivePort(revisionFailuresBeforeSuccess = 1)
+        val root = Files.createTempDirectory("pending-revision").toFile()
+        val legacy = AndroidCanonicalJsonValidator(
+            useCase = CanonicalIngestionUseCase(sessions), bundleRoot = root,
+            evidenceArchivePort = archive, bundleStateStore = recovery,
+        )
+        val original = v2MerchantCanonical(userText = "비빔밥")
+        val imported = legacy.importBundle(textOnlyBundle(original).inputStream(), "text.yeonsik", AndroidCanonicalJsonValidatorState())
+        val failed = legacy.reviseStructuredReview(imported) { it.updateField("merchant_candidate.name", "가게 이름") }
+        val local = AndroidCanonicalJsonValidator(
+            useCase = CanonicalIngestionUseCase(sessions), bundleRoot = root,
+            bundleStateStore = recovery, localBundleReview = true,
+        )
+        val reopened = requireNotNull(local.restoreBundleState(failed.ingestionId))
+        assertEquals(true, reopened.bundle?.needsLocalRevision)
+        assertTrue(runCatching { local.confirm(reopened) }.isFailure)
+        val resumed = local.retryCanonicalRevision(reopened)
+        assertEquals(false, resumed.bundle?.needsLocalRevision)
+        assertEquals(failed.bundle?.pendingRevision, resumed.bundle?.pendingRevision)
+        assertEquals(failed.bundle?.archiveCheckpoint, resumed.bundle?.archiveCheckpoint)
+        assertEquals("가게 이름", resumed.envelope?.merchantCandidate?.name)
+        assertEquals(original, resumed.rawJson)
+        val restored = requireNotNull(local.restoreBundleState(failed.ingestionId))
+        assertTrue(runCatching { local.retryCanonicalRevision(restored) }.isFailure)
+        val verified = local.confirm(restored)
+        assertNotNull(verified.session?.verifiedAt)
+        val summary = requireNotNull(com.pricetrace.receiptocr.soma.VerifiedReview.document(verified.session, verified.envelope, false))
+        assertTrue(summary.preview.facts.joinToString().contains("가게 이름"))
+        assertEquals(1, archive.revisionArchiveCalls)
+        assertEquals(1, recovery.list().size)
+    }
+
+    @Test
     fun linkedProductConflictsBlockConfirmUntilOneAuditedResolutionAndUndoRedoPreserveSources() = runBlocking {
         val validator = AndroidCanonicalJsonValidator(CanonicalIngestionUseCase(InMemoryIngestionSessionStore()))
         val imported = validator.importJson(linkedProductJson(), AndroidCanonicalJsonValidatorState())
