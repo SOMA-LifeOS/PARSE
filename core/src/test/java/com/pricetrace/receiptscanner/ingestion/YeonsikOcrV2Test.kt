@@ -25,6 +25,27 @@ import java.io.File
 
 class YeonsikOcrV2Test {
     @Test
+    fun `external v2 READY is demoted while local persisted READY is restored`() {
+        val draft = YeonsikOcrV2Json.decode(
+            readExample("yeonsik-ocr.v2.restaurant.example.json"),
+            "v2-review-trust",
+        )
+        val declaredReady = YeonsikOcrV2Json.encode(
+            draft.copy(review = draft.review.copy(status = IngestionReviewStatus.READY)),
+        )
+        assertEquals(
+            IngestionReviewStatus.NEEDS_REVIEW,
+            YeonsikOcrV2Json.decode(declaredReady, "v2-review-trust").review.status,
+        )
+        assertEquals(
+            IngestionReviewStatus.READY,
+            YeonsikOcrV2Json.decode(
+                declaredReady, "v2-review-trust", preservePersistedVerification = true,
+            ).review.status,
+        )
+    }
+
+    @Test
     fun `v2 receipt-free restaurant estimate round trips with merchant and food photo`() {
         val imported = success(ExternalJsonImporter().import(
             readExample("yeonsik-ocr.v2.restaurant-food-photo.example.json"),
