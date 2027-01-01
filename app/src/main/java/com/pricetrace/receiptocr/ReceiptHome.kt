@@ -40,6 +40,7 @@ internal fun SessionListScreen(
     onOpenInformationArchive: () -> Unit = {},
     onOpenCarePlaces: () -> Unit = {},
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var newWork by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = newWork) { newWork = false }
     LazyColumn(
@@ -111,6 +112,12 @@ internal fun SessionListScreen(
             if (attention.isNotEmpty()) item {
                 Text("확인 필요한 작업 ${attention.size}개", color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.semantics { heading() })
+            }
+            item {
+                OutlinedButton(
+                    onClick = { context.startActivity(android.content.Intent(context, DopaReviewActivity::class.java)) },
+                    enabled = !isBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("DOPA · 스크린 타임 검수") }
             }
             item { OutlinedButton(onClick = onOpenInformationArchive, enabled = !isBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("information_archive_button")) { Text("모든 원문 · 정보 보관함") } }
             item { OutlinedButton(onClick = onOpenCarePlaces, enabled = !isBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("병원·약국 등록 · 결제 연결") } }
